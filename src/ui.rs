@@ -134,12 +134,25 @@ fn tilde(path: &str) -> String {
 }
 
 fn game_list(ctx: &mut Ctx<'_, '_>, state: &State, area: Rect, theme: &Theme) {
+    // The search's top border lines up with the preview card's.
     let [search_area, _, list_area] = Layout::vertical([
-        Constraint::Length(1),
+        Constraint::Length(3),
         Constraint::Length(1),
         Constraint::Fill(1),
     ])
     .areas(area);
+
+    // Declared before the list, so Tab goes from the search into the list.
+    // The library still opens with the list focused: see `State::new`.
+    ctx.component(
+        ids::SEARCH,
+        Input::new()
+            .value(|s: &State| &s.search, Msg::Search)
+            .placeholder("Search games…")
+            .title("")
+            .on_submit(|| Msg::SearchDone),
+        search_area,
+    );
 
     let games = state.visible_games();
     if games.is_empty() {
@@ -147,34 +160,19 @@ fn game_list(ctx: &mut Ctx<'_, '_>, state: &State, area: Rect, theme: &Theme) {
             Paragraph::new(Line::styled(
                 "No games match.",
                 Style::default().fg(theme.muted_foreground),
-            ))
-            .alignment(Alignment::Center),
+            )),
             Rect {
                 height: 1,
-                y: list_area.y + 1,
                 ..list_area
             },
         );
     } else {
         games_list(ctx, &games, list_area, theme);
     }
-    ctx.component(
-        ids::SEARCH,
-        Input::new()
-            .value(|s: &State| &s.search, Msg::Search)
-            .placeholder("Search games…")
-            .prefix(Span::styled(
-                "⌕ ",
-                Style::default().fg(theme.muted_foreground),
-            ))
-            .on_submit(|| Msg::LaunchFocused),
-        search_area,
-    );
 }
 
-/// The games, two lines each: kind and title, then size and when last played.
-/// Declared before the search, so the list has focus to begin with; `/`
-/// jumps to the search.
+/// The games, two lines each: the title, then kind, size, and when last
+/// played.
 fn games_list(
     ctx: &mut Ctx<'_, '_>,
     games: &[&crate::library::Game],
@@ -192,7 +190,7 @@ fn games_list(
             );
             (
                 game.key(),
-                format!("{} KB · {played}", game.size / 1024),
+                format!(" · {} KB · {played}", game.size / 1024),
                 game.color,
             )
         })
@@ -208,7 +206,7 @@ fn games_list(
     )
     .scroll(|s: &State| s.games_scroll, Msg::GamesScrolled)
     .selection(|_: &State| None, Msg::Launch)
-    .row_height(3)
+    .row_height(2)
     // Rows on the page itself, like a web list, rather than in a well.
     .style(|theme: &Theme| {
         let base = ratcn::ListStyle::from_theme(theme);
@@ -226,15 +224,9 @@ fn games_list(
             .cloned()
             .unwrap_or_default();
         let kind = if color {
-            Span::styled(
-                "GBC",
-                Style::default().fg(accent).add_modifier(Modifier::BOLD),
-            )
+            Span::styled("GBC", Style::default().fg(accent))
         } else {
-            Span::styled(
-                "GB ",
-                Style::default().fg(muted).add_modifier(Modifier::BOLD),
-            )
+            Span::styled("GB", Style::default().fg(muted))
         };
         let title_style = if row.focused {
             Style::default().add_modifier(Modifier::BOLD)
@@ -242,17 +234,8 @@ fn games_list(
             Style::default()
         };
         Text::from(vec![
-            Line::from(vec![
-                Span::raw(" "),
-                kind,
-                Span::raw("  "),
-                Span::styled(row.label.to_owned(), title_style),
-            ]),
-            Line::from(vec![
-                Span::raw("      "),
-                Span::styled(detail, Style::default().fg(muted)),
-            ]),
-            Line::from(""),
+            Line::from(Span::styled(row.label.to_owned(), title_style)),
+            Line::from(vec![kind, Span::styled(detail, Style::default().fg(muted))]),
         ])
     });
     ctx.component(ids::GAMES, list, list_area);

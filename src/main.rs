@@ -14,7 +14,7 @@ use ratboy::{
 };
 use ratcn::{
     Theme,
-    runtime::{Event, EventResult},
+    runtime::Event,
     terminal::{Session, SessionEvent, SessionOptions, termina},
 };
 
@@ -227,14 +227,7 @@ fn drive(state: &mut State, session: &mut Session) -> io::Result<()> {
         }
         stale |= matches!(event, termina::Event::WindowResized(..));
         if let Ok(event) = Event::try_from(event) {
-            match ratcn.handle_event(event, state) {
-                EventResult::Emit(msg) => {
-                    state.update(msg);
-                    stale = true;
-                }
-                EventResult::Consumed => stale = true,
-                EventResult::Ignored => {}
-            }
+            stale |= ratboy::route(&mut ratcn, state, event);
         }
         if state.quit {
             return Ok(());

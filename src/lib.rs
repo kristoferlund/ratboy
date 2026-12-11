@@ -10,7 +10,10 @@ pub mod ui;
 pub mod widgets;
 
 use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
-use ratcn::{Theme, ToastPosition, ToasterWidget, runtime::Ratcn};
+use ratcn::{
+    Theme, ToastPosition, ToasterWidget,
+    runtime::{Event, EventResult, Ratcn},
+};
 
 use app::{Msg, State, ids};
 
@@ -36,4 +39,25 @@ pub fn draw(
         .position(ToastPosition::BottomRight)
         .inset(2, 2)
         .render(area, buffer);
+}
+
+/// Route one input event: through the components first, then, for a key
+/// none of them answered, the app's own moves. Returns whether the screen
+/// needs redrawing.
+pub fn route(ratcn: &mut Ratcn<State, Msg>, state: &mut State, event: Event) -> bool {
+    let key = match &event {
+        Event::Key(key) => Some(*key),
+        _ => None,
+    };
+    if key.is_some_and(|key| state.intercept_key(key)) {
+        return true;
+    }
+    match ratcn.handle_event(event, state) {
+        EventResult::Emit(msg) => {
+            state.update(msg);
+            true
+        }
+        EventResult::Consumed => true,
+        EventResult::Ignored => key.is_some_and(|key| state.unhandled_key(key)),
+    }
 }

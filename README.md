@@ -49,7 +49,9 @@ go. Elsewhere, ratboy guesses how long a key is held from key repeat.
 | F2 | Settings |
 | Ctrl+C | Quit |
 
-In the library, arrows choose a game, Enter or a click plays it, and `/` searches.
+In the library, arrows choose a game and Enter or a click plays it. Up from
+the first game, or `/`, goes to the search; Down, Enter, or Tab goes back to
+the results, and Esc clears the search.
 
 ## Sound
 

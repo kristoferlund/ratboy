@@ -185,6 +185,8 @@ pub enum Msg {
     GamesScrolled(usize),
     Launch(String),
     LaunchFocused,
+    /// Enter in the search: on to the first match.
+    SearchDone,
     GameKey(KeyEvent),
     GameKeyReleased(KeyEvent),
     OpenMenu,
@@ -214,10 +216,10 @@ impl State {
         let focused_game = games.first().map(Game::key);
         let (preview_jobs, preview_results) = preview_worker();
         Self {
+            focus: FocusState::intent([ids::GAMES]),
             previews_pending: HashSet::new(),
             preview_jobs,
             preview_results,
-            focus: FocusState::default(),
             modals: ModalState::default(),
             settings: Settings::load(),
             toasts: ToasterState::new(),
@@ -266,6 +268,64 @@ impl State {
             .or_else(|| visible.first().copied())
     }
 
+    /// Move focus to the game list, onto the first match when `first`.
+    fn focus_list(&mut self, first: bool) {
+        if first {
+            self.focused_game = self.visible_games().first().map(|game| game.key());
+            self.games_scroll = 0;
+        }
+        self.focus = FocusState::intent([ids::GAMES]);
+    }
+
+    fn in_search(&self) -> bool {
+        self.focus
+            .path()
+            .first()
+            .is_some_and(|id| id.as_str() == ids::SEARCH)
+    }
+
+    /// A key the app takes before the components see it: Up on the first
+    /// game, which the list would answer by staying put, moves up into the
+    /// search. Returns whether it took the key.
+    pub fn intercept_key(&mut self, key: KeyEvent) -> bool {
+        if self.play.is_some()
+            || self.modals.top().is_some()
+            || key.modifiers.any()
+            || key.code != KeyCode::Up
+            || self.in_search()
+        {
+            return false;
+        }
+        let first = self.visible_games().first().map(|game| game.key());
+        let on_first = first.is_none() || self.focused_game().map(Game::key) == first;
+        if on_first {
+            self.focus = FocusState::intent([ids::SEARCH]);
+        }
+        on_first
+    }
+
+    /// A key nothing on screen answered: the library's moves between the
+    /// search and the list. Returns whether it did anything.
+    pub fn unhandled_key(&mut self, key: KeyEvent) -> bool {
+        if self.play.is_some() || self.modals.top().is_some() || key.modifiers.any() {
+            return false;
+        }
+        let in_search = self.in_search();
+        match key.code {
+            KeyCode::Down if in_search => {
+                self.focus_list(true);
+                true
+            }
+            // Esc gives up the search and returns to the whole list.
+            KeyCode::Esc if in_search => {
+                self.search = InputState::default();
+                self.focus_list(false);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The emulator is stopped while anything sits over it.
     pub fn running(&self) -> bool {
         self.play.is_some() && self.modals.top().is_none()
@@ -276,17 +336,14 @@ impl State {
     }
 
     /// Load the screenshot for the focused game, once.
-    /// Load the focused game's screenshot, or ask for its title screen.
+    /// Ask for the focused game's title screen, once: the cover art the
+    /// library shows, the same whatever was last played.
     pub fn ensure_preview(&mut self) {
         let Some(game) = self.focused_game() else {
             return;
         };
         let key = game.key();
         if self.previews.contains_key(&key) || self.previews_pending.contains(&key) {
-            return;
-        }
-        if let Some(shot) = game.store().screenshot() {
-            self.previews.insert(key, Some(shot));
             return;
         }
         let job = PreviewJob {
@@ -369,6 +426,7 @@ impl State {
             }
             Msg::GamesScrolled(scroll) => self.games_scroll = scroll,
             Msg::Launch(key) => self.launch(Path::new(&key)),
+            Msg::SearchDone => self.focus_list(true),
             Msg::LaunchFocused => {
                 if let Some(game) = self.focused_game() {
                     let path = game.path.clone();
@@ -528,12 +586,11 @@ impl State {
             self.toast(Toast::warning("Couldn't write the save"));
         }
         let key = play.game.key();
-        self.previews.insert(key.clone(), Some(play.frame));
         // Rescan so the library shows the game as just played, at the top.
         self.games = library::scan(&self.roms_dir);
         self.focused_game = Some(key);
         self.games_scroll = 0;
-        self.focus = FocusState::default();
+        self.focus = FocusState::intent([ids::GAMES]);
         failed
     }
 

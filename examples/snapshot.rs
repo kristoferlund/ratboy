@@ -7,7 +7,7 @@ use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 use ratboy::app::{Msg, SlotMode, State};
 use ratcn::{
     Theme,
-    runtime::{Event, EventResult, KeyCode, KeyEvent, Modifiers, MouseEvent, MouseKind},
+    runtime::{Event, KeyCode, KeyEvent, Modifiers, MouseEvent, MouseKind},
 };
 
 fn hex(color: Color, fallback: &str) -> String {
@@ -77,9 +77,7 @@ fn main() {
         std::fs::write(format!("{out}-{name}.html"), html(&buffer, &theme)).expect("write");
     };
     let send = |ratcn: &mut ratcn::runtime::Ratcn<State, Msg>, state: &mut State, event: Event| {
-        if let EventResult::Emit(msg) = ratcn.handle_event(event, state) {
-            state.update(msg);
-        }
+        let _ = ratboy::route(ratcn, state, event);
     };
     let key = |code| {
         Event::Key(KeyEvent {
