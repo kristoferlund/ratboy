@@ -8,7 +8,7 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, Paragraph, Widget},
 };
 use ratcn::{
-    CanvasMarker, CanvasWidget, Pixels, Theme,
+    CanvasWidget, Pixels, Theme,
     runtime::{
         Component, DeclareCtx, Event, EventCtx, EventResult, KeyCode, MouseButton, MouseKind,
         PaintCtx, PointerShape, ScopeOptions,
