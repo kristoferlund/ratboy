@@ -496,6 +496,7 @@ fn play_screen(ctx: &mut Ctx<'_, '_>, state: &State, area: Rect, theme: &Theme) 
         ],
         theme,
     );
+    let controls_width = controls.width();
     ctx.paint_widget(Paragraph::new(controls), bottom);
     let pad = hints(
         &[
@@ -508,7 +509,11 @@ fn play_screen(ctx: &mut Ctx<'_, '_>, state: &State, area: Rect, theme: &Theme) 
         theme,
     )
     .alignment(Alignment::Right);
-    ctx.paint_widget(Paragraph::new(pad), bottom);
+    // The console's keys only where they fit beside the app's own, rather
+    // than running into them in a narrow window.
+    if controls_width + pad.width() + 3 <= usize::from(bottom.width) {
+        ctx.paint_widget(Paragraph::new(pad), bottom);
+    }
 
     if state.modals.is_open(ids::MENU) {
         ctx.modal(ids::MENU, menu_dialog(state), area);
@@ -551,17 +556,13 @@ fn menu_dialog(state: &State) -> Dialog<State, Msg> {
                 .item_focus(|s: &State| s.menu_focus, Msg::MenuFocused)
                 .selection(|_: &State| None, Msg::Menu)
                 .paint_item(move |_: &State, row| {
-                    let item = *row.value;
-                    let shortcut = item.shortcut();
-                    let style = if item == MenuItem::Quit {
-                        Style::default().fg(theme.destructive)
-                    } else {
-                        Style::default()
-                    };
-                    let gap = width
-                        .saturating_sub(row.label.chars().count() + shortcut.chars().count() + 4);
+                    // Flush to both edges: the label at the left, its key
+                    // at the right, no padding either side.
+                    let shortcut = row.value.shortcut();
+                    let gap =
+                        width.saturating_sub(row.label.chars().count() + shortcut.chars().count());
                     Text::from(Line::from(vec![
-                        Span::styled(format!(" {}", row.label), style),
+                        Span::raw(row.label.to_owned()),
                         Span::raw(" ".repeat(gap)),
                         Span::styled(
                             shortcut.to_owned(),
