@@ -11,7 +11,7 @@ publish = false
 boytacean = "0.16.1"
 libc = "0.2"
 ratatui = { version = "0.30.2", default-features = false, features = ["layout-cache", "std"] }
-ratcn = { path = "../ratcn-keyrelease/crates/ratcn", features = ["termina"] }
+ratcn = { git = "https://github.com/kristoferlund/ratcn", branch = "feat/key-release", features = ["termina"] }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 

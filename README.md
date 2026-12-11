@@ -22,7 +22,7 @@ cargo run --release -- path/to/roms        # browse a folder of games
 cargo run --release                        # browse ~/.local/share/ratboy/roms
 ```
 
-The full 160 × 144 screen needs a terminal of about 160 × 76 cells. In a
+The full 160 × 144 screen needs a terminal of about 168 × 76 cells. In a
 smaller window the picture is scaled down to fit, so zoom the terminal out for
 the sharpest picture.
 
@@ -46,12 +46,13 @@ go. Elsewhere, ratboy guesses how long a key is held from key repeat.
 | F2 | Settings |
 | Ctrl+C | Quit |
 
-In the library, arrows choose a game, Enter plays it, and `/` searches.
+In the library, arrows choose a game, Enter or a click plays it, and `/` searches.
 
 ## Saves
 
-Battery saves are written when you leave a game or quit. Each game has three
-save-state slots, shown with the screen they saved.
+Battery saves are written every few seconds while they change, and again when
+you leave a game or quit, even if the terminal window is closed. Each game has
+three save-state slots, shown with the screen they saved.
 
 ![Save states](docs/save-states.png)
 

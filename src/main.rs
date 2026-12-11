@@ -1,9 +1,10 @@
 //! ratboy: a Game Boy emulator for the terminal, built with ratcn.
 
 use std::{
-    io,
+    io::{self, Write as _},
     path::PathBuf,
     process::ExitCode,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -33,11 +34,14 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let (dir, launch) = match arg {
-        Some(path) if path.is_file() => (
-            path.parent()
-                .map_or_else(|| PathBuf::from("."), PathBuf::from),
-            Some(path),
-        ),
+        Some(path) if path.is_file() => {
+            // A bare file name has an empty parent: that means here.
+            let dir = path
+                .parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .map_or_else(|| PathBuf::from("."), PathBuf::from);
+            (dir, Some(path))
+        }
         Some(path) => (path, None),
         None => (store::default_roms_dir(), None),
     };
@@ -84,22 +88,68 @@ impl Drop for QuietStdout {
     }
 }
 
+/// Set by SIGHUP and SIGTERM — a closed window, a logout, a `kill` — so the
+/// loop can stop and save instead of dying with the game unsaved.
+static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn request_shutdown(_: libc::c_int) {
+    SHUTDOWN.store(true, Ordering::Relaxed);
+}
+
 fn run(dir: PathBuf, launch: Option<PathBuf>) -> io::Result<()> {
     let _quiet = QuietStdout::new();
+    // SAFETY: the handler only stores to an atomic, which is signal-safe.
+    unsafe {
+        let handler = request_shutdown as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        libc::signal(libc::SIGHUP, handler);
+        libc::signal(libc::SIGTERM, handler);
+    }
     let mut state = State::new(dir);
     if let Some(path) = launch {
         state.update(Msg::Launch(path.to_string_lossy().into_owned()));
     }
+    let mut session = match Session::open(SessionOptions::new().mouse().paste().key_releases()) {
+        Ok(session) => session,
+        Err(error) => {
+            let _ = state.leave_game();
+            return Err(error);
+        }
+    };
+    let result = drive(&mut state, &mut session);
+    // Whatever ended the loop — quit, a closed terminal, an I/O error — save
+    // first: restoring a terminal that has gone away can panic, and the game
+    // must be on disk before that is attempted.
+    let failed = state.leave_game();
+    drop(session);
+    if failed {
+        // Not `eprintln!`, which panics when stderr is a closed terminal.
+        let _ = writeln!(
+            io::stderr(),
+            "ratboy: couldn't write the save for the last game"
+        );
+    }
+    result
+}
+
+/// Draw, wait, route, and run the game, until the player quits or the
+/// terminal goes away.
+fn drive(state: &mut State, session: &mut Session) -> io::Result<()> {
     let mut ratcn = ratboy::runtime();
-    let mut session = Session::open(SessionOptions::new().mouse().paste().key_releases())?;
     let theme = Theme::default_dark();
 
     let mut next_frame = Instant::now();
     let mut stale = true;
     let mut title = String::new();
     loop {
+        if SHUTDOWN.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         let now = Instant::now();
         state.expire_holds(now);
+        state.autosave();
+        if state.poll_previews() {
+            stale = true;
+        }
         if state.running() {
             // Catch up on missed frames, but never by more than a few: after a
             // stall the game resumes instead of racing.
@@ -124,7 +174,7 @@ fn run(dir: PathBuf, launch: Option<PathBuf>) -> io::Result<()> {
             state.ensure_preview();
             session.terminal_mut().draw(|frame| {
                 let area = frame.area();
-                ratboy::draw(&mut ratcn, &state, &theme, frame.buffer_mut(), area);
+                ratboy::draw(&mut ratcn, state, &theme, frame.buffer_mut(), area);
             })?;
             session.set_pointer_shape(ratcn.pointer_shape())?;
             let wanted = state.play.as_ref().map_or_else(
@@ -150,8 +200,19 @@ fn run(dir: PathBuf, launch: Option<PathBuf>) -> io::Result<()> {
         if let Some(expiry) = state.toasts.time_until_next_expiry(state.clock()) {
             sooner(expiry);
         }
+        if state.previews_pending() {
+            sooner(Duration::from_millis(30));
+        }
+        // Wake now and then regardless, to notice a shutdown signal.
+        sooner(Duration::from_millis(500));
 
-        let Some(event) = session.next(wait)? else {
+        let event = match session.next(wait) {
+            Ok(event) => event,
+            // A signal interrupted the wait; the top of the loop handles it.
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        let Some(event) = event else {
             continue;
         };
         let event = match event {
@@ -159,11 +220,11 @@ fn run(dir: PathBuf, launch: Option<PathBuf>) -> io::Result<()> {
             SessionEvent::Input(event) => event,
         };
         if is_quit(&event) {
-            break;
+            return Ok(());
         }
         stale |= matches!(event, termina::Event::WindowResized(..));
         if let Ok(event) = Event::try_from(event) {
-            match ratcn.handle_event(event, &state) {
+            match ratcn.handle_event(event, state) {
                 EventResult::Emit(msg) => {
                     state.update(msg);
                     stale = true;
@@ -173,11 +234,9 @@ fn run(dir: PathBuf, launch: Option<PathBuf>) -> io::Result<()> {
             }
         }
         if state.quit {
-            break;
+            return Ok(());
         }
     }
-    state.leave_game();
-    Ok(())
 }
 
 /// Ctrl+C quits from anywhere.

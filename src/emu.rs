@@ -11,6 +11,9 @@ pub const WIDTH: usize = 160;
 /// Game Boy screen height in pixels.
 pub const HEIGHT: usize = 144;
 
+/// Clock cycles in one frame at normal speed: 154 lines of 456.
+const CYCLES_PER_FRAME: usize = 70_224;
+
 /// The buttons on the console.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Button {
@@ -69,9 +72,15 @@ impl Emulator {
         self.color
     }
 
-    /// Run until the next frame is complete.
+    /// Run one frame's worth of cycles.
+    ///
+    /// Counted in cycles rather than until the screen finishes a frame: while
+    /// a game has the screen switched off no frame ever finishes, and waiting
+    /// for one would stall the app, or hang it for good if the game is
+    /// waiting on a button press.
     pub fn run_frame(&mut self) {
-        self.gb.next_frame();
+        let cycles = CYCLES_PER_FRAME * usize::from(self.gb.multiplier());
+        self.gb.clocks_cycles(cycles);
     }
 
     /// The last complete frame, as packed RGB.
@@ -113,14 +122,29 @@ impl Emulator {
             .map_err(|e| e.to_string())
     }
 
+    /// Restore a save state. A state that fails to load can leave the core
+    /// half reset, so the game is put back exactly as it was before the
+    /// attempt.
     pub fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
-        StateManager::load(data, &mut self.gb, None, None).map_err(|e| e.to_string())
+        let before = self.save_state()?;
+        StateManager::load(data, &mut self.gb, None, None).map_err(|error| {
+            let _ = StateManager::load(&before, &mut self.gb, None, None);
+            error.to_string()
+        })
     }
 }
 
 /// The cartridge header's color flag: 0x80 plays on both, 0xC0 needs color.
 pub fn is_color(rom: &[u8]) -> bool {
     rom.get(0x143).is_some_and(|flag| flag & 0x80 != 0)
+}
+
+/// A stable fingerprint of a ROM's contents (64-bit FNV-1a), so saves follow
+/// the game rather than its file name.
+pub fn fingerprint(rom: &[u8]) -> u64 {
+    rom.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 /// The title in the cartridge header, trimmed of padding.

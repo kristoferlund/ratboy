@@ -1,9 +1,11 @@
 //! App state and the one function that changes it.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -29,8 +31,9 @@ pub mod ids {
 }
 
 /// How long a press counts as held when the terminal never says it was let
-/// go. Long enough to bridge the gap before key repeat starts.
-const HOLD_FIRST: Duration = Duration::from_millis(260);
+/// go. Long enough to bridge the usual delay before key repeat starts
+/// (500–660 ms), so a held direction does not stutter.
+const HOLD_FIRST: Duration = Duration::from_millis(600);
 /// How long a repeat keeps it held: a little over a typical repeat interval.
 const HOLD_REPEAT: Duration = Duration::from_millis(90);
 
@@ -98,6 +101,48 @@ pub struct Play {
     second_started: Instant,
     /// Buttons held, and until when when the terminal reports no releases.
     held: HashMap<Button, Option<Instant>>,
+    /// The battery RAM last written, so autosave writes only changes.
+    saved_ram: Option<Vec<u8>>,
+    last_autosave: Instant,
+}
+
+/// How often a changed battery save is written while playing, so a closed
+/// window or a crash loses at most this much.
+const AUTOSAVE: Duration = Duration::from_secs(5);
+
+/// A title screen to render in the background, and what came of it.
+struct PreviewJob {
+    key: String,
+    path: PathBuf,
+    palette: [[u8; 3]; 4],
+}
+
+enum PreviewResult {
+    Done(String, Option<Vec<u8>>),
+    /// Passed over for a newer request; asked again if focused again.
+    Skipped(String),
+}
+
+/// Renders title screens off the UI thread, always the most recent request
+/// first, so sweeping through a list of new games never stalls the screen.
+fn preview_worker() -> (Sender<PreviewJob>, Receiver<PreviewResult>) {
+    let (job_tx, job_rx) = mpsc::channel::<PreviewJob>();
+    let (result_tx, result_rx) = mpsc::channel();
+    thread::spawn(move || {
+        while let Ok(mut job) = job_rx.recv() {
+            while let Ok(newer) = job_rx.try_recv() {
+                if result_tx.send(PreviewResult::Skipped(job.key)).is_err() {
+                    return;
+                }
+                job = newer;
+            }
+            let shot = title_screen(&job.path, job.palette);
+            if result_tx.send(PreviewResult::Done(job.key, shot)).is_err() {
+                return;
+            }
+        }
+    });
+    (job_tx, result_rx)
 }
 
 pub struct State {
@@ -113,6 +158,9 @@ pub struct State {
     pub games_scroll: usize,
     /// Screenshots the library has read, by game key.
     pub previews: HashMap<String, Option<Vec<u8>>>,
+    previews_pending: HashSet<String>,
+    preview_jobs: Sender<PreviewJob>,
+    preview_results: Receiver<PreviewResult>,
 
     pub play: Option<Play>,
     pub menu_focus: Option<MenuItem>,
@@ -158,7 +206,11 @@ impl State {
     pub fn new(roms_dir: PathBuf) -> Self {
         let games = library::scan(&roms_dir);
         let focused_game = games.first().map(Game::key);
+        let (preview_jobs, preview_results) = preview_worker();
         Self {
+            previews_pending: HashSet::new(),
+            preview_jobs,
+            preview_results,
             focus: FocusState::default(),
             modals: ModalState::default(),
             settings: Settings::load(),
@@ -217,21 +269,86 @@ impl State {
     }
 
     /// Load the screenshot for the focused game, once.
+    /// Load the focused game's screenshot, or ask for its title screen.
     pub fn ensure_preview(&mut self) {
-        if let Some(game) = self.focused_game() {
-            let key = game.key();
-            if !self.previews.contains_key(&key) {
-                let shot = game
-                    .store()
-                    .screenshot()
-                    .or_else(|| title_screen(&game.path, self.palette()));
-                self.previews.insert(key, shot);
+        let Some(game) = self.focused_game() else {
+            return;
+        };
+        let key = game.key();
+        if self.previews.contains_key(&key) || self.previews_pending.contains(&key) {
+            return;
+        }
+        if let Some(shot) = game.store().screenshot() {
+            self.previews.insert(key, Some(shot));
+            return;
+        }
+        let job = PreviewJob {
+            key: key.clone(),
+            path: game.path.clone(),
+            palette: self.palette(),
+        };
+        if self.preview_jobs.send(job).is_ok() {
+            self.previews_pending.insert(key);
+        }
+    }
+
+    /// Take in finished title screens. Returns whether any arrived.
+    pub fn poll_previews(&mut self) -> bool {
+        let mut arrived = false;
+        while let Ok(result) = self.preview_results.try_recv() {
+            match result {
+                PreviewResult::Done(key, shot) => {
+                    self.previews_pending.remove(&key);
+                    self.previews.insert(key, shot);
+                    arrived = true;
+                }
+                PreviewResult::Skipped(key) => {
+                    self.previews_pending.remove(&key);
+                }
             }
+        }
+        arrived
+    }
+
+    /// Whether title screens are still being rendered.
+    pub fn previews_pending(&self) -> bool {
+        !self.previews_pending.is_empty()
+    }
+
+    /// Write the battery save if it changed and a while has passed.
+    pub fn autosave(&mut self) {
+        if let Some(play) = &self.play
+            && play.last_autosave.elapsed() >= AUTOSAVE
+        {
+            self.flush_battery();
+        }
+    }
+
+    /// Write the battery save now, if it changed since the last write.
+    fn flush_battery(&mut self) {
+        let Some(play) = &mut self.play else {
+            return;
+        };
+        play.last_autosave = Instant::now();
+        let Some(ram) = play.emu.battery_ram() else {
+            return;
+        };
+        if play.saved_ram.as_ref() == Some(&ram) {
+            return;
+        }
+        if play.game.store().save_battery(&ram).is_ok() {
+            play.saved_ram = Some(ram);
+        } else {
+            self.toast(Toast::warning("Couldn't write the save"));
         }
     }
 
     pub fn update(&mut self, msg: Msg) {
         match msg {
+            // While playing with nothing open, the game keeps the keyboard:
+            // a click on the Menu button must not leave it deaf after the
+            // menu closes.
+            Msg::Focus(_) if self.running() => {}
             Msg::Focus(focus) => self.focus = focus,
             Msg::Search(search) => {
                 self.search = search;
@@ -258,6 +375,7 @@ impl State {
                 }
             }
             Msg::OpenMenu => {
+                self.flush_battery();
                 self.release_all();
                 self.menu_focus = Some(MenuItem::Resume);
                 self.open(ids::MENU);
@@ -276,6 +394,9 @@ impl State {
                 let shades = self.palette();
                 if let Some(play) = &mut self.play {
                     play.emu.set_palette(shades);
+                    // Show the new colors on the paused game behind the dialog.
+                    play.emu.run_frame();
+                    play.frame = play.emu.frame().to_vec();
                 }
                 self.persist_settings();
             }
@@ -310,6 +431,9 @@ impl State {
         while self.modals.top().is_some() {
             self.modals.close(&mut self.focus);
         }
+        if self.play.is_some() {
+            self.focus = FocusState::intent([ids::SCREEN]);
+        }
     }
 
     fn persist_settings(&mut self) {
@@ -319,7 +443,7 @@ impl State {
     }
 
     fn launch(&mut self, path: &Path) {
-        self.leave_game();
+        let _ = self.leave_game();
         let Some(game) = Game::read(path) else {
             self.toast(
                 Toast::error("Not a Game Boy ROM").with_description(path.display().to_string()),
@@ -356,15 +480,19 @@ impl State {
             frames_this_second: 0,
             second_started: Instant::now(),
             held: HashMap::new(),
+            saved_ram: store.battery(),
+            last_autosave: Instant::now(),
         });
         self.close_dialogs();
         self.focus = FocusState::default();
     }
 
     /// Write the battery save and a screenshot, and drop the running game.
-    pub fn leave_game(&mut self) {
+    /// Returns whether writing failed, for a caller that can no longer show
+    /// a toast.
+    pub fn leave_game(&mut self) -> bool {
         let Some(mut play) = self.play.take() else {
-            return;
+            return false;
         };
         let store = play.game.store();
         let mut failed = false;
@@ -382,6 +510,7 @@ impl State {
         self.focused_game = Some(key);
         self.games_scroll = 0;
         self.focus = FocusState::default();
+        failed
     }
 
     fn menu(&mut self, item: MenuItem) {
@@ -401,7 +530,7 @@ impl State {
             }
             MenuItem::Library => {
                 self.close_dialogs();
-                self.leave_game();
+                let _ = self.leave_game();
             }
             MenuItem::Quit => self.quit = true,
         }

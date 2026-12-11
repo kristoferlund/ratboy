@@ -16,6 +16,7 @@ pub struct Game {
     pub color: bool,
     pub size: usize,
     pub last_played: Option<u64>,
+    store: GameStore,
 }
 
 impl Game {
@@ -34,17 +35,19 @@ impl Game {
         } else {
             pretty_title(&header)
         };
+        let store = GameStore::for_rom(path, &rom);
         Some(Self {
+            last_played: store.meta().last_played,
+            store,
             path: path.to_path_buf(),
             title,
             color: emu::is_color(&rom),
             size: rom.len(),
-            last_played: GameStore::for_rom(path).meta().last_played,
         })
     }
 
     pub fn store(&self) -> GameStore {
-        GameStore::for_rom(&self.path)
+        self.store.clone()
     }
 
     /// The path as a list key: unique, and stable across rescans.

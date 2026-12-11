@@ -78,10 +78,13 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load() -> Self {
-        fs::read_to_string(config_dir().join("settings.toml"))
+        let mut settings: Self = fs::read_to_string(config_dir().join("settings.toml"))
             .ok()
             .and_then(|text| toml::from_str(&text).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // A hand-edited file must not freeze the game at speed 0.
+        settings.turbo = settings.turbo.clamp(2, 8);
+        settings
     }
 
     pub fn save(&self) -> io::Result<()> {
@@ -111,9 +114,13 @@ pub struct SlotInfo {
 }
 
 impl GameStore {
-    pub fn for_rom(rom: &Path) -> Self {
+    /// The store for the game in `rom`, whose contents are `data`. Keyed by
+    /// a fingerprint of the contents, with the file name in front for people
+    /// browsing the folder: two different games with one file name never
+    /// share saves, and a renamed file keeps its own.
+    pub fn for_rom(rom: &Path, data: &[u8]) -> Self {
         let name = rom
-            .file_name()
+            .file_stem()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "unknown".into());
         let safe: String = name
@@ -127,7 +134,9 @@ impl GameStore {
             })
             .collect();
         Self {
-            dir: data_dir().join("games").join(safe),
+            dir: data_dir()
+                .join("games")
+                .join(format!("{safe}-{:016x}", crate::emu::fingerprint(data))),
         }
     }
 
@@ -197,6 +206,8 @@ fn write(path: &Path, data: &[u8]) -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     let partial = path.with_extension("partial");
-    fs::write(&partial, data)?;
+    let mut file = fs::File::create(&partial)?;
+    io::Write::write_all(&mut file, data)?;
+    file.sync_all()?;
     fs::rename(partial, path)
 }
