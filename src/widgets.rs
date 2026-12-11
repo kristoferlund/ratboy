@@ -8,7 +8,7 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, Paragraph, Widget},
 };
 use ratcn::{
-    CanvasWidget, Pixels, Theme,
+    CanvasMarker, CanvasWidget, Pixels, Theme,
     runtime::{
         Component, DeclareCtx, Event, EventCtx, EventResult, KeyCode, MouseButton, MouseKind,
         PaintCtx, PointerShape, ScopeOptions,
@@ -67,7 +67,13 @@ pub fn paint_screen(buf: &mut Buffer, screen: &Screen, frame: &[u8]) {
             blit(&mut pixels, frame, 0, 0, screen.width, screen.height);
             CanvasWidget::new(&pixels).render(screen.area, buf);
         }
-        Detail::High => paint_octants(buf, screen.area, frame, screen.width, screen.height),
+        Detail::High => {
+            let mut pixels = Pixels::for_area_with(screen.area, CanvasMarker::Octant);
+            blit(&mut pixels, frame, 0, 0, screen.width, screen.height);
+            CanvasWidget::new(&pixels)
+                .marker(CanvasMarker::Octant)
+                .render(screen.area, buf);
+        }
     }
 }
 
@@ -431,105 +437,5 @@ fn paint_card(
     }
     if text_y + 1 < inner.bottom() {
         detail.render(Rect::new(inner.x, text_y + 1, inner.width, 1), buf);
-    }
-}
-
-/// Paint `frame` (packed RGB, 160 × 144) into `area` with octant glyphs: each
-/// cell is 2 × 4 pixels, four times as many as half-blocks, at the cost of
-/// two colors per cell instead of two per pixel pair.
-///
-/// Each cell's eight pixels are split into two groups by color (a two-means
-/// split seeded with the pair that differ most), each group painted in its
-/// average. Game Boy art has four shades, so most cells hold one or two and
-/// lose nothing.
-pub fn paint_octants(buf: &mut Buffer, area: Rect, frame: &[u8], w: u16, h: u16) {
-    use ratatui::symbols::pixel::OCTANTS;
-    if frame.len() < WIDTH * HEIGHT * 3 || w == 0 || h == 0 {
-        return;
-    }
-    let mut pixels = vec![[0u8; 3]; usize::from(w) * usize::from(h)];
-    for (i, pixel) in pixels.iter_mut().enumerate() {
-        let (dx, dy) = (i % usize::from(w), i / usize::from(w));
-        let (sx0, sx1) = span(dx, usize::from(w), WIDTH);
-        let (sy0, sy1) = span(dy, usize::from(h), HEIGHT);
-        let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
-        for sy in sy0..sy1 {
-            for sx in sx0..sx1 {
-                let j = (sy * WIDTH + sx) * 3;
-                r += u32::from(frame[j]);
-                g += u32::from(frame[j + 1]);
-                b += u32::from(frame[j + 2]);
-                n += 1;
-            }
-        }
-        *pixel = [(r / n) as u8, (g / n) as u8, (b / n) as u8];
-    }
-    let dist = |a: [u8; 3], b: [u8; 3]| {
-        a.iter()
-            .zip(b)
-            .map(|(&x, y)| (i32::from(x) - i32::from(y)).pow(2))
-            .sum::<i32>()
-    };
-    let cells_w = area.width.min(w.div_ceil(2));
-    let cells_h = area.height.min(h.div_ceil(4));
-    for cy in 0..cells_h {
-        for cx in 0..cells_w {
-            let mut cell = [[0u8; 3]; 8];
-            for (k, slot) in cell.iter_mut().enumerate() {
-                let (px, py) = (usize::from(cx) * 2 + k % 2, usize::from(cy) * 4 + k / 2);
-                let (px, py) = (px.min(usize::from(w) - 1), py.min(usize::from(h) - 1));
-                *slot = pixels[py * usize::from(w) + px];
-            }
-            // Seed with the most different pair, then settle once.
-            let (mut a, mut b) = (cell[0], cell[0]);
-            let mut best = -1;
-            for i in 0..8 {
-                for j in i + 1..8 {
-                    let d = dist(cell[i], cell[j]);
-                    if d > best {
-                        best = d;
-                        (a, b) = (cell[i], cell[j]);
-                    }
-                }
-            }
-            let mut pattern = 0usize;
-            for _ in 0..2 {
-                pattern = 0;
-                let (mut sa, mut sb) = ([0u32; 3], [0u32; 3]);
-                let (mut na, mut nb) = (0u32, 0u32);
-                for (k, &c) in cell.iter().enumerate() {
-                    if dist(c, a) <= dist(c, b) {
-                        pattern |= 1 << k;
-                        for i in 0..3 {
-                            sa[i] += u32::from(c[i]);
-                        }
-                        na += 1;
-                    } else {
-                        for i in 0..3 {
-                            sb[i] += u32::from(c[i]);
-                        }
-                        nb += 1;
-                    }
-                }
-                if na > 0 {
-                    a = sa.map(|v| (v / na) as u8);
-                }
-                if nb > 0 {
-                    b = sb.map(|v| (v / nb) as u8);
-                }
-            }
-            let (fg, bg) = (Color::Rgb(a[0], a[1], a[2]), Color::Rgb(b[0], b[1], b[2]));
-            if let Some(cell) = buf.cell_mut((area.x + cx, area.y + cy)) {
-                if pattern == 0xff {
-                    cell.set_symbol(" ").set_bg(fg);
-                } else {
-                    let mut symbol = [0u8; 4];
-                    cell.set_symbol(OCTANTS[pattern].encode_utf8(&mut symbol))
-                        .set_fg(fg)
-                        .set_bg(bg);
-                }
-                cell.modifier = Modifier::empty();
-            }
-        }
     }
 }

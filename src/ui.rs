@@ -18,7 +18,8 @@ use crate::{
     palette::PALETTES,
     store::{SLOTS, Scaling},
     widgets::{
-        self, SlotPicker, badge, draw_console, draw_logo, fit_screen, hints, paint_screen, rgb,
+        self, SlotPicker, badge, blit, draw_console, draw_logo, fit_screen, hints, paint_screen,
+        rgb,
     },
 };
 
@@ -389,21 +390,19 @@ fn play_screen(ctx: &mut Ctx<'_, '_>, state: &State, area: Rect, theme: &Theme) 
             .style(Style::default().bg(theme.surface)),
         bezel,
     );
-    ctx.paint(move |ctx| {
-        if let Some(play) = &ctx.state().play {
-            ctx.with_buffer(screen.area, |_, buf| {
-                paint_screen(buf, &screen, &play.frame)
-            });
+    // The game is a canvas: it draws the frame, in half blocks or octants,
+    // and hears the keys and the pointer.
+    let screen_canvas = Canvas::new(move |s: &State, pixels: &mut Pixels| {
+        if let Some(play) = &s.play {
+            blit(pixels, &play.frame, 0, 0, screen.width, screen.height);
         }
+    })
+    .marker(screen.detail.marker())
+    .on_key(|key| Some(Msg::GameKey(key)))
+    .on_key_release(|key| Some(Msg::GameKeyReleased(key)))
+    .on_mouse(|mouse| {
+        (mouse.kind == MouseKind::Click(MouseButton::Right)).then_some(Msg::OpenMenu)
     });
-    // The canvas over the picture takes the keys and the pointer; the picture
-    // itself is painted just above, in whichever detail is set.
-    let screen_canvas = Canvas::new(|_: &State, _: &mut Pixels| {})
-        .on_key(|key| Some(Msg::GameKey(key)))
-        .on_key_release(|key| Some(Msg::GameKeyReleased(key)))
-        .on_mouse(|mouse| {
-            (mouse.kind == MouseKind::Click(MouseButton::Right)).then_some(Msg::OpenMenu)
-        });
     ctx.component(ids::SCREEN, screen_canvas, screen.area);
 
     // Top bar: what's playing on the left, status and the menu on the right.

@@ -78,12 +78,17 @@ impl Detail {
         }
     }
 
+    /// The canvas marker that draws this detail.
+    pub const fn marker(self) -> ratcn::CanvasMarker {
+        match self {
+            Self::Standard => ratcn::CanvasMarker::HalfBlock,
+            Self::High => ratcn::CanvasMarker::Octant,
+        }
+    }
+
     /// Pixels in one cell, across and down.
     pub const fn cell(self) -> (u16, u16) {
-        match self {
-            Self::Standard => (1, 2),
-            Self::High => (2, 4),
-        }
+        self.marker().cell_size()
     }
 }
 
