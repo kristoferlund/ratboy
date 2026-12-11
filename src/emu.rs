@@ -72,15 +72,17 @@ impl Emulator {
         self.color
     }
 
-    /// Run until the screen finishes a frame, or two frames' worth of cycles
-    /// pass, whichever is first.
+    /// Run until the screen finishes a frame, or a frame's worth of cycles
+    /// (plus a line of slack) pass, whichever is first.
     ///
     /// Stopping at the frame boundary keeps the picture whole: the core
     /// draws straight into the buffer `frame` reads. The cap is for a game
     /// with the screen switched off, which never finishes a frame; waiting
     /// for one would stall the app, or hang it if the game waits on a button.
     pub fn run_frame(&mut self) {
-        let limit = 2 * CYCLES_PER_FRAME * usize::from(self.gb.multiplier());
+        // A frame and one line: always enough to reach the boundary while the
+        // screen is on, and real time while it is off.
+        let limit = (CYCLES_PER_FRAME + 456) * usize::from(self.gb.multiplier());
         let start = self.gb.ppu_frame();
         let mut cycles = 0;
         while self.gb.ppu_frame() == start && cycles < limit {
