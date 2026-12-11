@@ -78,7 +78,7 @@ fn library_screen(ctx: &mut Ctx<'_, '_>, state: &State, area: Rect, theme: &Them
 
     let [list_column, _, preview_column] = Layout::horizontal([
         Constraint::Percentage(45),
-        Constraint::Length(3),
+        Constraint::Length(1),
         Constraint::Fill(1),
     ])
     .areas(body);
@@ -143,6 +143,16 @@ fn game_list(ctx: &mut Ctx<'_, '_>, state: &State, area: Rect, theme: &Theme) {
     ])
     .areas(area);
 
+    // The same card as the preview beside it: a rounded border on the
+    // surface, lit while the search has focus.
+    let searching = state
+        .focus
+        .path()
+        .first()
+        .is_some_and(|id| id.as_str() == ids::SEARCH);
+    let card = card(theme, if searching { theme.ring } else { theme.border });
+    let field = card.inner(search_area);
+    ctx.paint_widget(card, search_area);
     // Declared before the list, so Tab goes from the search into the list.
     // The library still opens with the list focused: see `State::new`.
     ctx.component(
@@ -150,10 +160,20 @@ fn game_list(ctx: &mut Ctx<'_, '_>, state: &State, area: Rect, theme: &Theme) {
         Input::new()
             .value(|s: &State| &s.search, Msg::Search)
             .placeholder("Search games…")
-            .title("")
+            .style(|theme: &Theme| {
+                let base = ratcn::InputStyle::from_theme(theme);
+                ratcn::InputStyle {
+                    background: theme.surface,
+                    focused_background: theme.surface,
+                    hovered_background: theme.surface,
+                    ..base
+                }
+            })
             .on_submit(|| Msg::SearchDone),
-        search_area,
+        field,
     );
+    // A column of margin either side, so titles line up with the search text.
+    let list_area = list_area.inner(Margin::new(1, 0));
 
     let games = state.visible_games();
     if games.is_empty() {
@@ -181,7 +201,7 @@ fn games_list(
     theme: &Theme,
 ) {
     let muted = theme.muted_foreground;
-    let accent = theme.accent;
+    let foreground = theme.foreground;
     let details: Vec<(String, String, bool)> = games
         .iter()
         .map(|game| {
@@ -191,7 +211,11 @@ fn games_list(
             );
             (
                 game.key(),
-                format!(" · {} KB · {played}", game.size / 1024),
+                format!(
+                    "{} · {} KB · {played}",
+                    if game.color { "GBC" } else { "GB" },
+                    game.size / 1024
+                ),
                 game.color,
             )
         })
@@ -219,38 +243,40 @@ fn games_list(
         }
     })
     .paint_item(move |_: &State, row| {
-        let (_, detail, color) = details
+        let (_, detail, _) = details
             .iter()
             .find(|(key, ..)| key == row.value)
             .cloned()
             .unwrap_or_default();
-        let kind = if color {
-            Span::styled("GBC", Style::default().fg(accent))
-        } else {
-            Span::styled("GB", Style::default().fg(muted))
-        };
+        // The title always in the foreground, the details always muted, so
+        // the two lines read apart whether or not the row is focused.
         let title_style = if row.focused {
-            Style::default().add_modifier(Modifier::BOLD)
+            Style::default().fg(foreground).add_modifier(Modifier::BOLD)
         } else {
-            Style::default()
+            Style::default().fg(foreground)
         };
         Text::from(vec![
             Line::from(Span::styled(row.label.to_owned(), title_style)),
-            Line::from(vec![kind, Span::styled(detail, Style::default().fg(muted))]),
+            Line::from(Span::styled(detail, Style::default().fg(muted))),
         ])
     });
     ctx.component(ids::GAMES, list, list_area);
+}
+
+/// A rounded card on the surface: the library's panels share it.
+fn card(theme: &Theme, border: ratatui::style::Color) -> Block<'static> {
+    Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(border))
+        .style(Style::default().bg(theme.surface))
 }
 
 fn preview(ctx: &mut Ctx<'_, '_>, state: &State, area: Rect, theme: &Theme) {
     let Some(game) = state.focused_game() else {
         return;
     };
-    let card = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(theme.border))
-        .style(Style::default().bg(theme.surface));
+    let card = card(theme, theme.border);
     let inner = card.inner(area).inner(Margin::new(2, 1));
     ctx.paint_widget(card, area);
 
