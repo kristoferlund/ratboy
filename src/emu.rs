@@ -95,6 +95,11 @@ impl Emulator {
         self.gb.frame_buffer().as_slice()
     }
 
+    /// The samples made since the last call: 44.1 kHz, stereo, interleaved.
+    pub fn take_audio(&mut self) -> Vec<i16> {
+        self.gb.audio_buffer_eager(true)
+    }
+
     pub fn set_button(&mut self, button: Button, pressed: bool) {
         if pressed {
             self.gb.key_press(button.pad());

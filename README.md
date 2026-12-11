@@ -40,13 +40,18 @@ go. Elsewhere, ratboy guesses how long a key is held from key repeat.
 | Z or J | B |
 | Enter | Start |
 | Backspace | Select |
-| Tab | Turbo on or off |
+| Tab | Turbo on or off (muted while on) |
 | Esc | Pause menu |
 | F5 / F9 | Save state / Load state |
 | F2 | Settings |
 | Ctrl+C | Quit |
 
 In the library, arrows choose a game, Enter or a click plays it, and `/` searches.
+
+## Sound
+
+Game audio plays through your default output device, and is muted while the
+game is paused or in turbo. Turn it off in Settings (F2).
 
 ## Saves
 

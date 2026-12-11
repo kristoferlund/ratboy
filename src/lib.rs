@@ -1,6 +1,7 @@
 //! ratboy's pieces, split from the binary so tools can drive them headless.
 
 pub mod app;
+pub mod audio;
 pub mod emu;
 pub mod library;
 pub mod palette;

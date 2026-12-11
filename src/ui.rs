@@ -618,7 +618,7 @@ fn settings_dialog(state: &State) -> Dialog<State, Msg> {
         .title("Settings")
         .outer_width(58)
         .on_dismiss(|| Msg::CloseDialog)
-        .content(9, move |ctx| {
+        .content(11, move |ctx| {
             let theme = *ctx.theme;
             let [note, _, area] = Layout::vertical([
                 Constraint::Length(1),
@@ -633,15 +633,15 @@ fn settings_dialog(state: &State) -> Dialog<State, Msg> {
                 )),
                 note,
             );
-            let rows: [Rect; 4] = Layout::vertical([Constraint::Length(1); 4])
+            let rows: [Rect; 5] = Layout::vertical([Constraint::Length(1); 5])
                 .spacing(1)
                 .areas(area);
             let label =
                 |text: &'static str| Span::styled(text, Style::default().fg(theme.foreground));
             let control_x = area.x + 18;
-            for (row, text) in rows
-                .iter()
-                .zip(["Palette", "Scaling", "Turbo speed", "Frame rate"])
+            for (row, text) in
+                rows.iter()
+                    .zip(["Palette", "Scaling", "Turbo speed", "Frame rate", "Sound"])
             {
                 ctx.paint_widget(Paragraph::new(Line::from(label(text))), *row);
             }
@@ -735,6 +735,18 @@ fn settings_dialog(state: &State) -> Dialog<State, Msg> {
                     x: control_x,
                     width: 22,
                     ..rows[3]
+                },
+            );
+
+            let sound =
+                Checkbox::new("Play game audio").checked(|s: &State| s.settings.sound, Msg::Sound);
+            ctx.component(
+                "sound",
+                sound,
+                Rect {
+                    x: control_x,
+                    width: 20,
+                    ..rows[4]
                 },
             );
         })

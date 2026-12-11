@@ -105,6 +105,9 @@ fn run(dir: PathBuf, launch: Option<PathBuf>) -> io::Result<()> {
         libc::signal(libc::SIGTERM, handler);
     }
     let mut state = State::new(dir);
+    // Before the terminal session: a sound system that prints while it
+    // opens prints to the shell, not over the UI.
+    state.audio = ratboy::audio::Audio::open();
     if let Some(path) = launch {
         state.update(Msg::Launch(path.to_string_lossy().into_owned()));
     }

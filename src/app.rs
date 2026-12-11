@@ -170,6 +170,9 @@ pub struct State {
     pub slots: [Option<SlotInfo>; SLOTS],
     /// Whether the terminal reports key releases, learned from the first one.
     pub releases: bool,
+    /// The speakers, when there are any. Set by the binary; tools leave it
+    /// empty and run silent.
+    pub audio: Option<crate::audio::Audio>,
     pub quit: bool,
     started: Instant,
 }
@@ -197,6 +200,7 @@ pub enum Msg {
     Scaling(usize),
     Turbo(usize),
     ShowFps(bool),
+    Sound(bool),
     CloseDialog,
 }
 
@@ -228,6 +232,7 @@ impl State {
             slot_cursor: 0,
             slots: [None, None, None],
             releases: false,
+            audio: None,
             quit: false,
             started: Instant::now(),
         }
@@ -415,6 +420,11 @@ impl State {
                 self.settings.turbo = TURBO_SPEEDS[index.min(TURBO_SPEEDS.len() - 1)];
                 self.persist_settings();
             }
+            Msg::Sound(on) => {
+                self.settings.sound = on;
+                self.silence();
+                self.persist_settings();
+            }
             Msg::ShowFps(show) => {
                 self.settings.show_fps = show;
                 self.persist_settings();
@@ -495,6 +505,7 @@ impl State {
     /// Returns whether writing failed, for a caller that can no longer show
     /// a toast.
     pub fn leave_game(&mut self) -> bool {
+        self.silence();
         let Some(mut play) = self.play.take() else {
             return false;
         };
@@ -525,6 +536,7 @@ impl State {
             MenuItem::Settings => self.open(ids::SETTINGS),
             MenuItem::Reset => {
                 self.close_dialogs();
+                self.silence();
                 if let Some(play) = &mut self.play {
                     play.emu.reset();
                     play.emu
@@ -585,6 +597,7 @@ impl State {
                 Some(state) => match play.emu.load_state(&state) {
                     Ok(()) => {
                         play.emu.run_frame();
+                        let _ = play.emu.take_audio();
                         play.frame = play.emu.frame().to_vec();
                         Toast::success(format!("Loaded slot {}", slot + 1))
                     }
@@ -592,6 +605,7 @@ impl State {
                 },
             },
         };
+        self.silence();
         self.close_dialogs();
         self.toast(toast);
     }
@@ -626,6 +640,13 @@ impl State {
         });
         play.held.insert(button, until);
         play.emu.set_button(button, true);
+    }
+
+    /// Stop whatever sound is queued, after a jump in the game.
+    fn silence(&self) {
+        if let Some(audio) = &self.audio {
+            audio.clear();
+        }
     }
 
     fn release_all(&mut self) {
@@ -673,6 +694,15 @@ impl State {
         }
         play.frame.clear();
         play.frame.extend_from_slice(play.emu.frame());
+        let samples = play.emu.take_audio();
+        if let Some(audio) = &self.audio {
+            // Turbo would play the music sped up into a squeal: mute it.
+            if self.settings.sound && !play.turbo {
+                audio.push(&samples);
+            } else {
+                audio.clear();
+            }
+        }
         play.frames_this_second += 1;
         if play.second_started.elapsed() >= Duration::from_secs(1) {
             play.fps = play.frames_this_second;

@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 boytacean = "0.16.1"
+cpal = "0.18.2"
 libc = "0.2"
 ratatui = { version = "0.30.2", default-features = false, features = ["layout-cache", "std"] }
 ratcn = { git = "https://github.com/kristoferlund/ratcn", branch = "feat/key-release", features = ["termina"] }

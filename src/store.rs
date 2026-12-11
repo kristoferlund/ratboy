@@ -63,6 +63,7 @@ pub struct Settings {
     pub show_fps: bool,
     /// Speed while fast-forward is held.
     pub turbo: u8,
+    pub sound: bool,
 }
 
 impl Default for Settings {
@@ -72,6 +73,7 @@ impl Default for Settings {
             scaling: Scaling::Fit,
             show_fps: false,
             turbo: 3,
+            sound: true,
         }
     }
 }
