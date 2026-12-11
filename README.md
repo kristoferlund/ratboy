@@ -22,9 +22,12 @@ cargo run --release -- path/to/roms        # browse a folder of games
 cargo run --release                        # browse ~/.local/share/ratboy/roms
 ```
 
-The full 160 × 144 screen needs a terminal of about 168 × 76 cells. In a
-smaller window the picture is scaled down to fit, so zoom the terminal out for
-the sharpest picture.
+In Ghostty the picture is drawn with octants, 2 × 4 pixels to a character
+cell, so the full 160 × 144 screen fits in about 84 × 40 cells. Elsewhere it
+uses half blocks, 1 × 2 pixels to a cell, which need about 168 × 76 cells for
+full size; in a smaller window the picture is scaled down to fit. Switch
+between them under Detail in Settings (F2): octants are far sharper, but only
+newer terminals draw the glyphs.
 
 Use a terminal with true color. Holding buttons works best in one that supports
 the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/),

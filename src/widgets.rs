@@ -17,24 +17,58 @@ use ratcn::{
 
 use crate::{
     emu::{HEIGHT, WIDTH},
-    store::{SLOTS, SlotInfo, now},
+    store::{Detail, SLOTS, SlotInfo, now},
 };
 
-/// The largest game picture, in pixels, that fits `cells`, and how big it is
-/// in cells. Fit keeps the aspect at any size; sharp keeps whole multiples
-/// when the window allows even one.
-pub fn game_size(cells: Rect, sharp: bool) -> (u16, u16) {
-    let (max_w, max_h) = (u32::from(cells.width), u32::from(cells.height) * 2);
-    let scale_w = max_w * 1000 / WIDTH as u32;
-    let scale_h = max_h * 1000 / HEIGHT as u32;
-    let mut scale = scale_w.min(scale_h);
+/// Where a game picture goes and how big it is: its cells, its size in
+/// pixels, and how finely it is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Screen {
+    pub area: Rect,
+    pub width: u16,
+    pub height: u16,
+    pub detail: Detail,
+}
+
+/// The largest game picture that fits `room`, centered in it. Fit keeps the
+/// aspect at any size; sharp keeps whole multiples when the room allows even
+/// one.
+pub fn fit_screen(room: Rect, detail: Detail, sharp: bool) -> Screen {
+    let (cw, ch) = detail.cell();
+    let (max_w, max_h) = (u32::from(room.width * cw), u32::from(room.height * ch));
+    let mut scale = (max_w * 1000 / WIDTH as u32).min(max_h * 1000 / HEIGHT as u32);
     if sharp && scale >= 1000 {
         scale = scale / 1000 * 1000;
     }
-    let w = (WIDTH as u32 * scale / 1000).max(1);
-    // Even, so the picture fills whole cells.
-    let h = ((HEIGHT as u32 * scale / 1000) & !1).max(2);
-    (w as u16, h as u16)
+    let width = ((WIDTH as u32 * scale / 1000) as u16).max(1);
+    let height = ((HEIGHT as u32 * scale / 1000) as u16).max(1);
+    let cells = (
+        width.div_ceil(cw).min(room.width),
+        height.div_ceil(ch).min(room.height),
+    );
+    Screen {
+        area: Rect::new(
+            room.x + (room.width - cells.0) / 2,
+            room.y + (room.height - cells.1) / 2,
+            cells.0,
+            cells.1,
+        ),
+        width,
+        height,
+        detail,
+    }
+}
+
+/// Paint `frame` onto `screen`.
+pub fn paint_screen(buf: &mut Buffer, screen: &Screen, frame: &[u8]) {
+    match screen.detail {
+        Detail::Standard => {
+            let mut pixels = Pixels::for_area(screen.area);
+            blit(&mut pixels, frame, 0, 0, screen.width, screen.height);
+            CanvasWidget::new(&pixels).render(screen.area, buf);
+        }
+        Detail::High => paint_octants(buf, screen.area, frame, screen.width, screen.height),
+    }
 }
 
 /// Paint `frame` (packed RGB, 160 × 144) over `pixels` starting at `(x, y)`,
@@ -213,6 +247,7 @@ pub struct SlotPicker<S, M> {
     pub cursor: usize,
     pub on_move: fn(usize) -> M,
     pub on_choose: fn(usize) -> M,
+    pub detail: Detail,
     pub marker: std::marker::PhantomData<S>,
 }
 
@@ -231,22 +266,13 @@ impl<S, M> SlotPicker<S, M> {
         })
     }
 
-    /// The thumbnail size, in pixels, a card of `card` cells holds.
-    pub fn thumbnail_size(card: Rect) -> (u16, u16) {
-        let inner = Rect::new(
-            0,
-            0,
-            card.width.saturating_sub(4),
-            card.height.saturating_sub(5),
-        );
-        game_size(inner, false)
-    }
-
-    /// Card height for cards of `width` cells: border, thumbnail, two lines.
-    pub fn card_height(width: u16) -> u16 {
-        let inner = width.saturating_sub(4);
-        let rows = (u32::from(inner) * HEIGHT as u32 / WIDTH as u32).div_ceil(2) as u16;
-        rows + 5
+    /// Card height for cards of `width` cells: border, a gap, the thumbnail,
+    /// a gap, two lines of text, border.
+    pub fn card_height(width: u16, detail: Detail) -> u16 {
+        let (cw, ch) = detail.cell();
+        let pixels_wide = u32::from(width.saturating_sub(4) * cw);
+        let rows = (pixels_wide * HEIGHT as u32 / WIDTH as u32).div_ceil(u32::from(ch)) as u16;
+        rows + 6
     }
 }
 
@@ -262,7 +288,7 @@ impl<S: 'static, M: 'static> Component<S, M> for SlotPicker<S, M> {
         let focused = ctx.focused();
         let hover = ctx.hover_position();
         let cards = Self::cards(ctx.area());
-        let (tw, th) = Self::thumbnail_size(cards[0]);
+        let detail = self.detail;
         let slots = self.slots.clone();
         let cursor = self.cursor;
         ctx.with_buffer(ctx.area(), |_, buf| {
@@ -277,7 +303,7 @@ impl<S: 'static, M: 'static> Component<S, M> for SlotPicker<S, M> {
                     current,
                     focused,
                     hovered,
-                    (tw, th),
+                    detail,
                     &theme,
                 );
             }
@@ -339,7 +365,7 @@ fn paint_card(
     current: bool,
     focused: bool,
     hovered: bool,
-    (tw, th): (u16, u16),
+    detail: Detail,
     theme: &Theme,
 ) {
     let border = if current && focused {
@@ -361,19 +387,16 @@ fn paint_card(
     if inner.width < 4 || inner.height < 4 {
         return;
     }
-    let thumb_cells = Rect::new(
-        inner.x + (inner.width.saturating_sub(tw)) / 2,
+    let room = Rect::new(
+        inner.x + 1,
         inner.y + 1,
-        tw,
-        th / 2,
-    )
-    .intersection(inner);
+        inner.width.saturating_sub(2),
+        inner.height.saturating_sub(4),
+    );
+    let screen = fit_screen(room, detail, false);
+    let thumb_cells = screen.area;
     match slot.and_then(|slot| slot.thumbnail.as_ref()) {
-        Some(frame) => {
-            let mut pixels = Pixels::for_area(thumb_cells);
-            blit(&mut pixels, frame, 0, 0, tw, th);
-            CanvasWidget::new(&pixels).render(thumb_cells, buf);
-        }
+        Some(frame) => paint_screen(buf, &screen, frame),
         None => {
             buf.set_style(thumb_cells, Style::default().bg(theme.background));
             let middle = Rect::new(
@@ -408,5 +431,105 @@ fn paint_card(
     }
     if text_y + 1 < inner.bottom() {
         detail.render(Rect::new(inner.x, text_y + 1, inner.width, 1), buf);
+    }
+}
+
+/// Paint `frame` (packed RGB, 160 × 144) into `area` with octant glyphs: each
+/// cell is 2 × 4 pixels, four times as many as half-blocks, at the cost of
+/// two colors per cell instead of two per pixel pair.
+///
+/// Each cell's eight pixels are split into two groups by color (a two-means
+/// split seeded with the pair that differ most), each group painted in its
+/// average. Game Boy art has four shades, so most cells hold one or two and
+/// lose nothing.
+pub fn paint_octants(buf: &mut Buffer, area: Rect, frame: &[u8], w: u16, h: u16) {
+    use ratatui::symbols::pixel::OCTANTS;
+    if frame.len() < WIDTH * HEIGHT * 3 || w == 0 || h == 0 {
+        return;
+    }
+    let mut pixels = vec![[0u8; 3]; usize::from(w) * usize::from(h)];
+    for (i, pixel) in pixels.iter_mut().enumerate() {
+        let (dx, dy) = (i % usize::from(w), i / usize::from(w));
+        let (sx0, sx1) = span(dx, usize::from(w), WIDTH);
+        let (sy0, sy1) = span(dy, usize::from(h), HEIGHT);
+        let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+        for sy in sy0..sy1 {
+            for sx in sx0..sx1 {
+                let j = (sy * WIDTH + sx) * 3;
+                r += u32::from(frame[j]);
+                g += u32::from(frame[j + 1]);
+                b += u32::from(frame[j + 2]);
+                n += 1;
+            }
+        }
+        *pixel = [(r / n) as u8, (g / n) as u8, (b / n) as u8];
+    }
+    let dist = |a: [u8; 3], b: [u8; 3]| {
+        a.iter()
+            .zip(b)
+            .map(|(&x, y)| (i32::from(x) - i32::from(y)).pow(2))
+            .sum::<i32>()
+    };
+    let cells_w = area.width.min(w.div_ceil(2));
+    let cells_h = area.height.min(h.div_ceil(4));
+    for cy in 0..cells_h {
+        for cx in 0..cells_w {
+            let mut cell = [[0u8; 3]; 8];
+            for (k, slot) in cell.iter_mut().enumerate() {
+                let (px, py) = (usize::from(cx) * 2 + k % 2, usize::from(cy) * 4 + k / 2);
+                let (px, py) = (px.min(usize::from(w) - 1), py.min(usize::from(h) - 1));
+                *slot = pixels[py * usize::from(w) + px];
+            }
+            // Seed with the most different pair, then settle once.
+            let (mut a, mut b) = (cell[0], cell[0]);
+            let mut best = -1;
+            for i in 0..8 {
+                for j in i + 1..8 {
+                    let d = dist(cell[i], cell[j]);
+                    if d > best {
+                        best = d;
+                        (a, b) = (cell[i], cell[j]);
+                    }
+                }
+            }
+            let mut pattern = 0usize;
+            for _ in 0..2 {
+                pattern = 0;
+                let (mut sa, mut sb) = ([0u32; 3], [0u32; 3]);
+                let (mut na, mut nb) = (0u32, 0u32);
+                for (k, &c) in cell.iter().enumerate() {
+                    if dist(c, a) <= dist(c, b) {
+                        pattern |= 1 << k;
+                        for i in 0..3 {
+                            sa[i] += u32::from(c[i]);
+                        }
+                        na += 1;
+                    } else {
+                        for i in 0..3 {
+                            sb[i] += u32::from(c[i]);
+                        }
+                        nb += 1;
+                    }
+                }
+                if na > 0 {
+                    a = sa.map(|v| (v / na) as u8);
+                }
+                if nb > 0 {
+                    b = sb.map(|v| (v / nb) as u8);
+                }
+            }
+            let (fg, bg) = (Color::Rgb(a[0], a[1], a[2]), Color::Rgb(b[0], b[1], b[2]));
+            if let Some(cell) = buf.cell_mut((area.x + cx, area.y + cy)) {
+                if pattern == 0xff {
+                    cell.set_symbol(" ").set_bg(fg);
+                } else {
+                    let mut symbol = [0u8; 4];
+                    cell.set_symbol(OCTANTS[pattern].encode_utf8(&mut symbol))
+                        .set_fg(fg)
+                        .set_bg(bg);
+                }
+                cell.modifier = Modifier::empty();
+            }
+        }
     }
 }

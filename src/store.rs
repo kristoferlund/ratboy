@@ -55,9 +55,43 @@ pub enum Scaling {
     Sharp,
 }
 
+/// How finely the game picture is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Detail {
+    /// Half blocks: 1 × 2 pixels a cell, each pixel its own color. Works in
+    /// any true-color terminal.
+    Standard,
+    /// Octants: 2 × 4 pixels a cell, two colors a cell. Four times the
+    /// pixels, so far sharper in a normal-sized window, but the glyphs are
+    /// new (Unicode 16) and only some terminals draw them.
+    High,
+}
+
+impl Detail {
+    /// High where the terminal is known to draw octants itself.
+    fn for_terminal() -> Self {
+        let program = env::var("TERM_PROGRAM").unwrap_or_default().to_lowercase();
+        if program == "ghostty" {
+            Self::High
+        } else {
+            Self::Standard
+        }
+    }
+
+    /// Pixels in one cell, across and down.
+    pub const fn cell(self) -> (u16, u16) {
+        match self {
+            Self::Standard => (1, 2),
+            Self::High => (2, 4),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Unset until chosen, so the default can follow the terminal.
+    pub detail: Option<Detail>,
     pub palette: usize,
     pub scaling: Scaling,
     pub show_fps: bool,
@@ -69,6 +103,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            detail: None,
             palette: 0,
             scaling: Scaling::Fit,
             show_fps: false,
@@ -87,6 +122,10 @@ impl Settings {
         // A hand-edited file must not freeze the game at speed 0.
         settings.turbo = settings.turbo.clamp(2, 8);
         settings
+    }
+
+    pub fn detail(&self) -> Detail {
+        self.detail.unwrap_or_else(Detail::for_terminal)
     }
 
     pub fn save(&self) -> io::Result<()> {

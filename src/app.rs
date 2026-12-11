@@ -201,6 +201,7 @@ pub enum Msg {
     Turbo(usize),
     ShowFps(bool),
     Sound(bool),
+    Detail(usize),
     CloseDialog,
 }
 
@@ -418,6 +419,14 @@ impl State {
             }
             Msg::Turbo(index) => {
                 self.settings.turbo = TURBO_SPEEDS[index.min(TURBO_SPEEDS.len() - 1)];
+                self.persist_settings();
+            }
+            Msg::Detail(index) => {
+                self.settings.detail = Some(if index == 0 {
+                    crate::store::Detail::Standard
+                } else {
+                    crate::store::Detail::High
+                });
                 self.persist_settings();
             }
             Msg::Sound(on) => {

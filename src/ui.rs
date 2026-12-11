@@ -17,7 +17,9 @@ use crate::{
     app::{MenuItem, Msg, SlotMode, State, TURBO_SPEEDS, ids},
     palette::PALETTES,
     store::{SLOTS, Scaling},
-    widgets::{self, SlotPicker, badge, blit, draw_console, draw_logo, game_size, hints, rgb},
+    widgets::{
+        self, SlotPicker, badge, draw_console, draw_logo, fit_screen, hints, paint_screen, rgb,
+    },
 };
 
 type Ctx<'a, 'b> = DeclareCtx<'a, State, Msg>;
@@ -74,7 +76,7 @@ fn library_screen(ctx: &mut Ctx<'_, '_>, state: &State, area: Rect, theme: &Them
     }
 
     let [list_column, _, preview_column] = Layout::horizontal([
-        Constraint::Percentage(55),
+        Constraint::Percentage(45),
         Constraint::Length(3),
         Constraint::Fill(1),
     ])
@@ -275,25 +277,25 @@ fn preview(ctx: &mut Ctx<'_, '_>, state: &State, area: Rect, theme: &Theme) {
     ])
     .areas(inner);
 
-    // The last screen the game showed, or a little console if it has none.
-    let (w, h) = game_size(screen_area, false);
-    let screen = Rect::new(
-        screen_area.x + (screen_area.width.saturating_sub(w)) / 2,
-        screen_area.y + (screen_area.height.saturating_sub(h / 2)) / 2,
-        w,
-        h / 2,
-    );
-    let shot = state.previews.get(&game.key()).cloned().flatten();
-    let palette = state.palette();
-    let console_theme = *theme;
-    ctx.component(
-        "preview",
-        Canvas::new(move |_: &State, pixels: &mut Pixels| match &shot {
-            Some(frame) => blit(pixels, frame, 0, 0, pixels.width(), pixels.height()),
-            None => draw_console(pixels, &console_theme, palette),
+    // The last screen the game showed, or a little console until its title
+    // screen is ready.
+    let screen = fit_screen(screen_area, state.settings.detail(), false);
+    match state.previews.get(&game.key()).cloned().flatten() {
+        Some(frame) => ctx.paint(move |ctx| {
+            ctx.with_buffer(screen.area, |_, buf| paint_screen(buf, &screen, &frame));
         }),
-        screen,
-    );
+        None => {
+            let palette = state.palette();
+            let console_theme = *theme;
+            ctx.component(
+                "preview",
+                Canvas::new(move |_: &State, pixels: &mut Pixels| {
+                    draw_console(pixels, &console_theme, palette);
+                }),
+                screen.area,
+            );
+        }
+    }
 
     let kind = if game.color {
         "Game Boy Color"
@@ -390,14 +392,12 @@ fn play_screen(ctx: &mut Ctx<'_, '_>, state: &State, area: Rect, theme: &Theme) 
     // The game, framed, as large as the stage allows. Declared first so it
     // holds focus: every key goes to the console unless a dialog is open.
     let room = stage.inner(Margin::new(2, 1));
-    let (w, h) = game_size(room, state.settings.scaling == Scaling::Sharp);
-    let screen = Rect::new(
-        room.x + (room.width.saturating_sub(w)) / 2,
-        room.y + (room.height.saturating_sub(h / 2)) / 2,
-        w,
-        h / 2,
+    let screen = fit_screen(
+        room,
+        state.settings.detail(),
+        state.settings.scaling == Scaling::Sharp,
     );
-    let bezel = screen.outer(Margin::new(2, 1)).intersection(area);
+    let bezel = screen.area.outer(Margin::new(2, 1)).intersection(area);
     ctx.paint_widget(
         Block::default()
             .borders(Borders::ALL)
@@ -406,17 +406,22 @@ fn play_screen(ctx: &mut Ctx<'_, '_>, state: &State, area: Rect, theme: &Theme) 
             .style(Style::default().bg(theme.surface)),
         bezel,
     );
-    let screen_canvas = Canvas::new(|s: &State, pixels: &mut Pixels| {
-        if let Some(play) = &s.play {
-            blit(pixels, &play.frame, 0, 0, pixels.width(), pixels.height());
+    ctx.paint(move |ctx| {
+        if let Some(play) = &ctx.state().play {
+            ctx.with_buffer(screen.area, |_, buf| {
+                paint_screen(buf, &screen, &play.frame)
+            });
         }
-    })
-    .on_key(|key| Some(Msg::GameKey(key)))
-    .on_key_release(|key| Some(Msg::GameKeyReleased(key)))
-    .on_mouse(|mouse| {
-        (mouse.kind == MouseKind::Click(MouseButton::Right)).then_some(Msg::OpenMenu)
     });
-    ctx.component(ids::SCREEN, screen_canvas, screen);
+    // The canvas over the picture takes the keys and the pointer; the picture
+    // itself is painted just above, in whichever detail is set.
+    let screen_canvas = Canvas::new(|_: &State, _: &mut Pixels| {})
+        .on_key(|key| Some(Msg::GameKey(key)))
+        .on_key_release(|key| Some(Msg::GameKeyReleased(key)))
+        .on_mouse(|mouse| {
+            (mouse.kind == MouseKind::Click(MouseButton::Right)).then_some(Msg::OpenMenu)
+        });
+    ctx.component(ids::SCREEN, screen_canvas, screen.area);
 
     // Top bar: what's playing on the left, status and the menu on the right.
     let mut left = vec![
@@ -563,7 +568,7 @@ fn menu_dialog(state: &State) -> Dialog<State, Msg> {
 fn slots_dialog(state: &State, screen: Rect) -> Dialog<State, Msg> {
     let width = screen.width.saturating_sub(8).min(110);
     let card_width = (width.saturating_sub(4 + 2 * 2)) / SLOTS as u16;
-    let card_height = SlotPicker::<State, Msg>::card_height(card_width)
+    let card_height = SlotPicker::<State, Msg>::card_height(card_width, state.settings.detail())
         .min(screen.height.saturating_sub(12).max(8));
     let (title, description, verb) = match state.slot_mode {
         SlotMode::Save => (
@@ -578,6 +583,7 @@ fn slots_dialog(state: &State, screen: Rect) -> Dialog<State, Msg> {
         cursor: state.slot_cursor,
         on_move: Msg::SlotCursor,
         on_choose: Msg::SlotChosen,
+        detail: state.settings.detail(),
         marker: PhantomData,
     };
     let cursor = state.slot_cursor;
@@ -618,7 +624,7 @@ fn settings_dialog(state: &State) -> Dialog<State, Msg> {
         .title("Settings")
         .outer_width(58)
         .on_dismiss(|| Msg::CloseDialog)
-        .content(11, move |ctx| {
+        .content(13, move |ctx| {
             let theme = *ctx.theme;
             let [note, _, area] = Layout::vertical([
                 Constraint::Length(1),
@@ -633,16 +639,20 @@ fn settings_dialog(state: &State) -> Dialog<State, Msg> {
                 )),
                 note,
             );
-            let rows: [Rect; 5] = Layout::vertical([Constraint::Length(1); 5])
+            let rows: [Rect; 6] = Layout::vertical([Constraint::Length(1); 6])
                 .spacing(1)
                 .areas(area);
             let label =
                 |text: &'static str| Span::styled(text, Style::default().fg(theme.foreground));
             let control_x = area.x + 18;
-            for (row, text) in
-                rows.iter()
-                    .zip(["Palette", "Scaling", "Turbo speed", "Frame rate", "Sound"])
-            {
+            for (row, text) in rows.iter().zip([
+                "Palette",
+                "Detail",
+                "Scaling",
+                "Turbo speed",
+                "Frame rate",
+                "Sound",
+            ]) {
                 ctx.paint_widget(Paragraph::new(Line::from(label(text))), *row);
             }
 
@@ -693,6 +703,20 @@ fn settings_dialog(state: &State) -> Dialog<State, Msg> {
                 );
             }
 
+            let detail = Cycle::new(["Standard", "High (octants)"]).selection(
+                |s: &State| usize::from(s.settings.detail() == crate::store::Detail::High),
+                Msg::Detail,
+            );
+            ctx.component(
+                "detail",
+                detail.align(Alignment::Left),
+                Rect {
+                    x: control_x,
+                    width: 18,
+                    ..rows[1]
+                },
+            );
+
             let scaling = Cycle::new(["Fit window", "Sharp pixels"]).selection(
                 |s: &State| usize::from(s.settings.scaling == Scaling::Sharp),
                 Msg::Scaling,
@@ -703,7 +727,7 @@ fn settings_dialog(state: &State) -> Dialog<State, Msg> {
                 Rect {
                     x: control_x,
                     width: 16,
-                    ..rows[1]
+                    ..rows[2]
                 },
             );
 
@@ -722,7 +746,7 @@ fn settings_dialog(state: &State) -> Dialog<State, Msg> {
                 Rect {
                     x: control_x,
                     width: 6,
-                    ..rows[2]
+                    ..rows[3]
                 },
             );
 
@@ -734,7 +758,7 @@ fn settings_dialog(state: &State) -> Dialog<State, Msg> {
                 Rect {
                     x: control_x,
                     width: 22,
-                    ..rows[3]
+                    ..rows[4]
                 },
             );
 
@@ -746,7 +770,7 @@ fn settings_dialog(state: &State) -> Dialog<State, Msg> {
                 Rect {
                     x: control_x,
                     width: 20,
-                    ..rows[4]
+                    ..rows[5]
                 },
             );
         })
