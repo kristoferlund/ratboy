@@ -48,7 +48,7 @@ fn main() -> ExitCode {
     match run(dir, launch) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("ratboy: {error}");
+            let _ = writeln!(io::stderr(), "ratboy: {error}");
             ExitCode::FAILURE
         }
     }

@@ -104,6 +104,7 @@ pub struct Play {
     /// The battery RAM last written, so autosave writes only changes.
     saved_ram: Option<Vec<u8>>,
     last_autosave: Instant,
+    save_failing: bool,
 }
 
 /// How often a changed battery save is written while playing, so a closed
@@ -338,7 +339,9 @@ impl State {
         }
         if play.game.store().save_battery(&ram).is_ok() {
             play.saved_ram = Some(ram);
-        } else {
+            play.save_failing = false;
+        } else if !std::mem::replace(&mut play.save_failing, true) {
+            // Once per run of failures, not every few seconds.
             self.toast(Toast::warning("Couldn't write the save"));
         }
     }
@@ -482,6 +485,7 @@ impl State {
             held: HashMap::new(),
             saved_ram: store.battery(),
             last_autosave: Instant::now(),
+            save_failing: false,
         });
         self.close_dialogs();
         self.focus = FocusState::default();
