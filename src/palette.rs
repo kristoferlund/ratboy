@@ -1,0 +1,63 @@
+//! Shades for original Game Boy games, lightest first.
+
+pub struct Palette {
+    pub name: &'static str,
+    pub shades: [[u8; 3]; 4],
+}
+
+pub const PALETTES: [Palette; 6] = [
+    Palette {
+        name: "Classic",
+        shades: [
+            [0x9b, 0xbc, 0x0f],
+            [0x8b, 0xac, 0x0f],
+            [0x30, 0x62, 0x30],
+            [0x0f, 0x38, 0x0f],
+        ],
+    },
+    Palette {
+        name: "Pocket",
+        shades: [
+            [0xc4, 0xcf, 0xa1],
+            [0x8b, 0x95, 0x6d],
+            [0x4d, 0x53, 0x3c],
+            [0x1f, 0x1f, 0x1f],
+        ],
+    },
+    Palette {
+        name: "Paper",
+        shades: [
+            [0xf4, 0xf4, 0xf5],
+            [0xa1, 0xa1, 0xaa],
+            [0x52, 0x52, 0x5b],
+            [0x18, 0x18, 0x1b],
+        ],
+    },
+    Palette {
+        name: "Ice",
+        shades: [
+            [0xe0, 0xf2, 0xfe],
+            [0x7d, 0xd3, 0xfc],
+            [0x3b, 0x6e, 0xa8],
+            [0x17, 0x1e, 0x3a],
+        ],
+    },
+    Palette {
+        name: "Sunset",
+        shades: [
+            [0xff, 0xe4, 0xc4],
+            [0xf4, 0x97, 0x6c],
+            [0xa8, 0x3c, 0x6b],
+            [0x2b, 0x15, 0x3a],
+        ],
+    },
+    Palette {
+        name: "Mint",
+        shades: [
+            [0xe8, 0xfc, 0xf1],
+            [0x86, 0xef, 0xac],
+            [0x2a, 0x8c, 0x6a],
+            [0x0b, 0x2d, 0x2a],
+        ],
+    },
+];

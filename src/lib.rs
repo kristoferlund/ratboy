@@ -1,0 +1,38 @@
+//! ratboy's pieces, split from the binary so tools can drive them headless.
+
+pub mod app;
+pub mod emu;
+pub mod library;
+pub mod palette;
+pub mod store;
+pub mod ui;
+pub mod widgets;
+
+use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
+use ratcn::{Theme, ToastPosition, ToasterWidget, runtime::Ratcn};
+
+use app::{Msg, State, ids};
+
+/// The runtime, wired to the app's focus and dialogs.
+pub fn runtime() -> Ratcn<State, Msg> {
+    Ratcn::new()
+        .focus(|s: &State| &s.focus, Msg::Focus)
+        .modals(|s: &State| &s.modals)
+        .focus_key('/', [ids::SEARCH])
+}
+
+/// Draw one frame of the whole app.
+pub fn draw(
+    ratcn: &mut Ratcn<State, Msg>,
+    state: &State,
+    theme: &Theme,
+    buffer: &mut Buffer,
+    area: Rect,
+) {
+    ratcn.render_into(buffer, area, state, theme, |ctx| ui::view(ctx, state, area));
+    ToasterWidget::new(&state.toasts, state.clock())
+        .themed(theme)
+        .position(ToastPosition::BottomRight)
+        .inset(2, 2)
+        .render(area, buffer);
+}

@@ -1,0 +1,412 @@
+//! Drawing helpers and the one custom component: the save-slot picker.
+
+use ratatui::{
+    buffer::Buffer,
+    layout::{Alignment, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, BorderType, Borders, Clear, Paragraph, Widget},
+};
+use ratcn::{
+    CanvasWidget, Pixels, Theme,
+    runtime::{
+        Component, DeclareCtx, Event, EventCtx, EventResult, KeyCode, MouseButton, MouseKind,
+        PaintCtx, PointerShape, ScopeOptions,
+    },
+};
+
+use crate::{
+    emu::{HEIGHT, WIDTH},
+    store::{SLOTS, SlotInfo, now},
+};
+
+/// The largest game picture, in pixels, that fits `cells`, and how big it is
+/// in cells. Fit keeps the aspect at any size; sharp keeps whole multiples
+/// when the window allows even one.
+pub fn game_size(cells: Rect, sharp: bool) -> (u16, u16) {
+    let (max_w, max_h) = (u32::from(cells.width), u32::from(cells.height) * 2);
+    let scale_w = max_w * 1000 / WIDTH as u32;
+    let scale_h = max_h * 1000 / HEIGHT as u32;
+    let mut scale = scale_w.min(scale_h);
+    if sharp && scale >= 1000 {
+        scale = scale / 1000 * 1000;
+    }
+    let w = (WIDTH as u32 * scale / 1000).max(1);
+    // Even, so the picture fills whole cells.
+    let h = ((HEIGHT as u32 * scale / 1000) & !1).max(2);
+    (w as u16, h as u16)
+}
+
+/// Paint `frame` (packed RGB, 160 × 144) over `pixels` starting at `(x, y)`,
+/// `w` × `h` pixels big. Shrinking averages each source block, so text and
+/// thin lines fade rather than vanish; growing repeats pixels.
+pub fn blit(pixels: &mut Pixels, frame: &[u8], x: i32, y: i32, w: u16, h: u16) {
+    if frame.len() < WIDTH * HEIGHT * 3 || w == 0 || h == 0 {
+        return;
+    }
+    let (w, h) = (usize::from(w), usize::from(h));
+    for dy in 0..h {
+        let (sy0, sy1) = span(dy, h, HEIGHT);
+        for dx in 0..w {
+            let (sx0, sx1) = span(dx, w, WIDTH);
+            let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+            for sy in sy0..sy1 {
+                let row = sy * WIDTH;
+                for sx in sx0..sx1 {
+                    let i = (row + sx) * 3;
+                    r += u32::from(frame[i]);
+                    g += u32::from(frame[i + 1]);
+                    b += u32::from(frame[i + 2]);
+                    n += 1;
+                }
+            }
+            let color = Color::Rgb((r / n) as u8, (g / n) as u8, (b / n) as u8);
+            pixels.set(x + dx as i32, y + dy as i32, color);
+        }
+    }
+}
+
+/// The source rows (or columns) that destination `d` of `dst` covers.
+fn span(d: usize, dst: usize, src: usize) -> (usize, usize) {
+    let start = d * src / dst;
+    let end = ((d + 1) * src / dst).max(start + 1).min(src);
+    (start, end)
+}
+
+/// 3 × 5 pixel glyphs for the wordmark, row by row, `#` lit.
+const GLYPHS: [(char, [&str; 5]); 6] = [
+    ('R', ["##.", "#.#", "##.", "#.#", "#.#"]),
+    ('A', [".#.", "#.#", "###", "#.#", "#.#"]),
+    ('T', ["###", ".#.", ".#.", ".#.", ".#."]),
+    ('B', ["##.", "#.#", "##.", "#.#", "##."]),
+    ('O', [".#.", "#.#", "#.#", "#.#", ".#."]),
+    ('Y', ["#.#", "#.#", ".#.", ".#.", ".#."]),
+];
+
+/// Width in pixels (= cells) of the wordmark.
+pub const LOGO_WIDTH: u16 = 6 * 4 - 1;
+
+/// "ratboy" in a pixel font at twice its size, shaded from `from` to `to`
+/// left to right. Fits 46 × 12 pixels: 46 cells by 6 rows.
+pub fn draw_logo(pixels: &mut Pixels, from: [u8; 3], to: [u8; 3]) {
+    let span = f32::from(LOGO_WIDTH * 2 - 1);
+    for (index, (_, rows)) in GLYPHS.iter().enumerate() {
+        let left = index as i32 * 8;
+        for (y, row) in rows.iter().enumerate() {
+            for (x, lit) in row.chars().enumerate() {
+                if lit == '#' {
+                    let px = left + x as i32 * 2;
+                    let color = lerp(from, to, px as f32 / span);
+                    pixels.fill_rect(px, y as i32 * 2 + 1, 2, 2, color);
+                }
+            }
+        }
+    }
+}
+
+pub fn lerp(from: [u8; 3], to: [u8; 3], t: f32) -> Color {
+    let channel = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
+    Color::Rgb(
+        channel(from[0], to[0]),
+        channel(from[1], to[1]),
+        channel(from[2], to[2]),
+    )
+}
+
+pub fn rgb(color: Color) -> [u8; 3] {
+    match color {
+        Color::Rgb(r, g, b) => [r, g, b],
+        _ => [128, 128, 128],
+    }
+}
+
+/// A little console, for games that have never been played and so have no
+/// screenshot: body, screen, d-pad, buttons.
+pub fn draw_console(pixels: &mut Pixels, theme: &Theme, palette: [[u8; 3]; 4]) {
+    let (w, h) = (i32::from(pixels.width()), i32::from(pixels.height()));
+    let body_h = (h - 2).min(w * 3 / 2);
+    let body_w = body_h * 2 / 3;
+    let (x, y) = ((w - body_w) / 2, (h - body_h) / 2);
+    let body = theme.field;
+    let edge = theme.border;
+    pixels.fill_rect(x, y, body_w, body_h, body);
+    pixels.rect(x, y, body_w, body_h, edge);
+    // Screen bezel and screen.
+    let (sx, sy, sw) = (x + body_w / 8, y + body_h / 10, body_w - body_w / 4);
+    let sh = sw * 9 / 10;
+    pixels.fill_rect(sx, sy, sw, sh, theme.background);
+    let [light, ..] = palette;
+    let inset = (sw / 10).max(1);
+    let screen = Color::Rgb(light[0], light[1], light[2]);
+    pixels.fill_rect(
+        sx + inset,
+        sy + inset,
+        sw - 2 * inset,
+        sh - 2 * inset,
+        screen,
+    );
+    // D-pad.
+    let pad_y = sy + sh + body_h / 8;
+    let arm = (body_w / 14).max(1);
+    let (cx, cy) = (x + body_w / 4, pad_y + arm * 2);
+    pixels.fill_rect(cx - arm * 3 / 2, cy - arm / 2, arm * 3, arm.max(1), edge);
+    pixels.fill_rect(cx - arm / 2, cy - arm * 3 / 2, arm.max(1), arm * 3, edge);
+    // A and B.
+    let radius = (arm * 2 / 3).max(1);
+    pixels.fill_circle(x + body_w * 3 / 4 + arm, cy - arm, radius, theme.primary);
+    pixels.fill_circle(x + body_w * 3 / 4 - arm, cy + arm / 2, radius, theme.accent);
+}
+
+/// One key hint: the key in a raised chip, then what it does, muted.
+pub fn hint<'a>(key: &'a str, label: &'a str, theme: &Theme) -> Vec<Span<'a>> {
+    vec![
+        Span::styled(
+            format!(" {key} "),
+            Style::default().fg(theme.foreground).bg(theme.field),
+        ),
+        Span::styled(
+            format!(" {label}"),
+            Style::default().fg(theme.muted_foreground),
+        ),
+    ]
+}
+
+/// Hints in a row, spaced apart.
+pub fn hints<'a>(items: &[(&'a str, &'a str)], theme: &Theme) -> Line<'a> {
+    let mut spans = Vec::new();
+    for (index, (key, label)) in items.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::raw("   "));
+        }
+        spans.extend(hint(key, label, theme));
+    }
+    Line::from(spans)
+}
+
+/// A small colored label, like a badge on a web page.
+pub fn badge(text: &str, fg: Color, bg: Color) -> Span<'static> {
+    Span::styled(
+        format!(" {text} "),
+        Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD),
+    )
+}
+
+/// "3 min ago", "yesterday", "12 Mar"-style ages, kept coarse.
+pub fn ago(then: u64) -> String {
+    let seconds = now().saturating_sub(then);
+    match seconds {
+        0..60 => "just now".into(),
+        60..3_600 => format!("{} min ago", seconds / 60),
+        3_600..86_400 => format!("{} h ago", seconds / 3_600),
+        86_400..172_800 => "yesterday".into(),
+        _ => format!("{} days ago", seconds / 86_400),
+    }
+}
+
+/// Three save slots side by side, each a card with the screen it saved.
+///
+/// The cursor lives in app state; Left and Right move it, Enter or a click
+/// chooses. One focusable component rather than three, so the arrow keys
+/// move between cards the way they would in a native picker.
+pub struct SlotPicker<S, M> {
+    pub slots: [Option<SlotInfo>; SLOTS],
+    pub cursor: usize,
+    pub on_move: fn(usize) -> M,
+    pub on_choose: fn(usize) -> M,
+    pub marker: std::marker::PhantomData<S>,
+}
+
+impl<S, M> SlotPicker<S, M> {
+    /// The cards' areas inside `area`, left to right.
+    fn cards(area: Rect) -> [Rect; SLOTS] {
+        let gap = 2;
+        let width = (area.width.saturating_sub(gap * (SLOTS as u16 - 1))) / SLOTS as u16;
+        std::array::from_fn(|i| {
+            Rect::new(
+                area.x + i as u16 * (width + gap),
+                area.y,
+                width,
+                area.height,
+            )
+        })
+    }
+
+    /// The thumbnail size, in pixels, a card of `card` cells holds.
+    pub fn thumbnail_size(card: Rect) -> (u16, u16) {
+        let inner = Rect::new(
+            0,
+            0,
+            card.width.saturating_sub(4),
+            card.height.saturating_sub(5),
+        );
+        game_size(inner, false)
+    }
+
+    /// Card height for cards of `width` cells: border, thumbnail, two lines.
+    pub fn card_height(width: u16) -> u16 {
+        let inner = width.saturating_sub(4);
+        let rows = (u32::from(inner) * HEIGHT as u32 / WIDTH as u32).div_ceil(2) as u16;
+        rows + 5
+    }
+}
+
+impl<S: 'static, M: 'static> Component<S, M> for SlotPicker<S, M> {
+    fn declare(&mut self, _ctx: &mut DeclareCtx<'_, S, M>) {}
+
+    fn scope_options(&self, _state: &S) -> ScopeOptions {
+        ScopeOptions::default().focusable(true)
+    }
+
+    fn paint(&mut self, ctx: &mut PaintCtx<'_, S>) {
+        let theme = *ctx.theme;
+        let focused = ctx.focused();
+        let hover = ctx.hover_position();
+        let cards = Self::cards(ctx.area());
+        let (tw, th) = Self::thumbnail_size(cards[0]);
+        let slots = self.slots.clone();
+        let cursor = self.cursor;
+        ctx.with_buffer(ctx.area(), |_, buf| {
+            for (index, card) in cards.into_iter().enumerate() {
+                let current = index == cursor;
+                let hovered = hover.is_some_and(|p| card.contains(p));
+                paint_card(
+                    buf,
+                    card,
+                    index,
+                    slots[index].as_ref(),
+                    current,
+                    focused,
+                    hovered,
+                    (tw, th),
+                    &theme,
+                );
+            }
+        });
+        ctx.set_pointer_shape(PointerShape::Pointer);
+    }
+
+    fn handle_event(
+        &mut self,
+        event: &Event,
+        _state: &S,
+        ctx: &mut EventCtx<'_>,
+    ) -> EventResult<M> {
+        match event {
+            Event::Mouse(mouse) => {
+                let at = ratatui::layout::Position::new(mouse.column, mouse.row);
+                let Some(index) = Self::cards(ctx.area())
+                    .iter()
+                    .position(|card| card.contains(at))
+                else {
+                    return EventResult::Ignored;
+                };
+                match mouse.kind {
+                    MouseKind::Click(MouseButton::Left) => {
+                        EventResult::Emit((self.on_choose)(index))
+                    }
+                    MouseKind::Moved if index != self.cursor => {
+                        EventResult::Emit((self.on_move)(index))
+                    }
+                    _ => EventResult::Ignored,
+                }
+            }
+            Event::Key(key) if !key.modifiers.any() => match key.code {
+                KeyCode::Left if self.cursor > 0 => {
+                    EventResult::Emit((self.on_move)(self.cursor - 1))
+                }
+                KeyCode::Right if self.cursor + 1 < SLOTS => {
+                    EventResult::Emit((self.on_move)(self.cursor + 1))
+                }
+                KeyCode::Char(c @ '1'..='3') => {
+                    EventResult::Emit((self.on_choose)(c as usize - '1' as usize))
+                }
+                KeyCode::Enter | KeyCode::Char(' ') => {
+                    EventResult::Emit((self.on_choose)(self.cursor))
+                }
+                _ => EventResult::Ignored,
+            },
+            _ => EventResult::Ignored,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_card(
+    buf: &mut Buffer,
+    card: Rect,
+    index: usize,
+    slot: Option<&SlotInfo>,
+    current: bool,
+    focused: bool,
+    hovered: bool,
+    (tw, th): (u16, u16),
+    theme: &Theme,
+) {
+    let border = if current && focused {
+        theme.ring
+    } else if current || hovered {
+        theme.muted_foreground
+    } else {
+        theme.border
+    };
+    let fill = theme.surface;
+    Clear.render(card, buf);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(border))
+        .style(Style::default().bg(fill));
+    let inner = block.inner(card);
+    block.render(card, buf);
+    if inner.width < 4 || inner.height < 4 {
+        return;
+    }
+    let thumb_cells = Rect::new(
+        inner.x + (inner.width.saturating_sub(tw)) / 2,
+        inner.y + 1,
+        tw,
+        th / 2,
+    )
+    .intersection(inner);
+    match slot.and_then(|slot| slot.thumbnail.as_ref()) {
+        Some(frame) => {
+            let mut pixels = Pixels::for_area(thumb_cells);
+            blit(&mut pixels, frame, 0, 0, tw, th);
+            CanvasWidget::new(&pixels).render(thumb_cells, buf);
+        }
+        None => {
+            buf.set_style(thumb_cells, Style::default().bg(theme.background));
+            let middle = Rect::new(
+                thumb_cells.x,
+                thumb_cells.y + thumb_cells.height / 2,
+                thumb_cells.width,
+                1,
+            );
+            Paragraph::new("Empty")
+                .alignment(Alignment::Center)
+                .style(
+                    Style::default()
+                        .fg(theme.muted_foreground)
+                        .bg(theme.background),
+                )
+                .render(middle, buf);
+        }
+    }
+    let text_y = thumb_cells.bottom() + 1;
+    let title = Line::from(vec![Span::styled(
+        format!("Slot {}", index + 1),
+        Style::default()
+            .fg(theme.foreground)
+            .add_modifier(Modifier::BOLD),
+    )])
+    .alignment(Alignment::Center);
+    let when = slot.map_or_else(|| "Never saved".to_owned(), |slot| ago(slot.saved_at));
+    let detail = Line::styled(when, Style::default().fg(theme.muted_foreground))
+        .alignment(Alignment::Center);
+    if text_y < inner.bottom() {
+        title.render(Rect::new(inner.x, text_y, inner.width, 1), buf);
+    }
+    if text_y + 1 < inner.bottom() {
+        detail.render(Rect::new(inner.x, text_y + 1, inner.width, 1), buf);
+    }
+}
