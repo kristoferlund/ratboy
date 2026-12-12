@@ -1,18 +1,18 @@
 # ratboy
 
-A Game Boy and Game Boy Color emulator for the terminal.
+ratboy is a Game Boy and Game Boy Color emulator for the terminal, built with
+[ratcn](https://ratcn.com) and [Ratatui](https://ratatui.rs).
+[Boytacean](https://github.com/joamag/boytacean) emulates the Game Boy hardware,
+from the CPU to the graphics and sound.
 
-![The library](docs/library.png)
+![The ratboy library with µCity selected and its title screen on the right](docs/library.png)
 
-The game is drawn with half-block pixels, two to a character cell, each in its
-own color. Everything around it is a real UI drawn on top of the game: a game
-library, a pause menu, save-state slots with screenshots, settings, and toasts.
-ratboy is a showcase for [ratcn](https://github.com/kristoferlund/ratcn) and its
-`Canvas` component, which puts pixels and ordinary components on one screen.
+ratcn’s [Canvas](https://ratcn.com/docs/components/canvas) draws the game,
+the title screens in the library, and the previews in each save slot. In high
+detail mode, octants fit a 2 × 4 grid of pixels into each terminal cell,
+four times as many as half blocks.
 
-Emulation is [Boytacean](https://github.com/joamag/boytacean)'s.
-
-![Playing](docs/playing.png)
+![A coastal city in µCity rendered at the Game Boy’s native 160 × 144 resolution using octants](docs/playing.png)
 
 ## Run it
 
@@ -22,12 +22,11 @@ cargo run --release -- path/to/roms        # browse a folder of games
 cargo run --release                        # browse ~/.local/share/ratboy/roms
 ```
 
-In Ghostty the picture is drawn with octants, 2 × 4 pixels to a character
-cell, so the full 160 × 144 screen fits in about 84 × 40 cells. Elsewhere it
-uses half blocks, 1 × 2 pixels to a cell, which need about 168 × 76 cells for
-full size; in a smaller window the picture is scaled down to fit. Switch
-between them under Detail in Settings (F2): octants are far sharper, but only
-newer terminals draw the glyphs.
+Ghostty defaults to **High (octants)**, which fits the full 160 × 144 Game Boy
+screen in an 88 × 40 terminal. Other terminals default to **Standard** (half
+blocks), which needs 168 × 76 cells for full size. In smaller windows, ratboy
+scales the picture down to fit. If your terminal supports Unicode 16 octants,
+you can switch to High under **Settings (F2) → Detail**.
 
 Use a terminal with true color. Holding buttons works best in one that supports
 the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/),
@@ -64,7 +63,7 @@ Battery saves are written every few seconds while they change, and again when
 you leave a game or quit, even if the terminal window is closed. Each game has
 three save-state slots, shown with the screen they saved.
 
-![Save states](docs/save-states.png)
+![The Load state dialog with previews of two saved cities and one empty slot](docs/save-states.png)
 
 Everything lives under `~/.local/share/ratboy`, and settings in
 `~/.config/ratboy/settings.toml`.
