@@ -61,7 +61,7 @@ pub fn fit_screen(room: Rect, detail: Detail, sharp: bool) -> Screen {
 
 /// Paint `frame` onto `screen`.
 pub fn paint_screen(buf: &mut Buffer, screen: &Screen, frame: &[u8]) {
-    let mut pixels = Pixels::for_area(screen.area, screen.detail.marker());
+    let mut pixels = Pixels::for_area_with(screen.area, screen.detail.marker());
     blit(&mut pixels, frame, 0, 0, screen.width, screen.height);
     CanvasWidget::new(&pixels).render(screen.area, buf);
 }
