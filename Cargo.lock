@@ -1048,7 +1048,7 @@ dependencies = [
 [[package]]
 name = "ratcn"
 version = "0.1.1"
-source = "git+https://github.com/kristoferlund/ratcn?branch=feat%2Fcanvas-octants#6b4554b3c8de98dc1c12fda934bb795ccdcfaf63"
+source = "git+https://github.com/kristoferlund/ratcn?branch=feat%2Fcanvas-octants#40c3f017dac104d5a56ff456fa230d730576a4c4"
 dependencies = [
  "ratatui",
  "ratatui-termina",
