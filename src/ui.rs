@@ -4,23 +4,21 @@ use std::marker::PhantomData;
 
 use ratatui::{
     layout::{Alignment, Constraint, Layout, Margin, Rect},
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, BorderType, Borders, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
 };
 use ratcn::{
-    Button, Canvas, Checkbox, Cycle, Dialog, Input, List, ListItem, Pixels, Theme,
-    runtime::{DeclareCtx, MouseButton, MouseKind},
+    Button, Canvas, Checkbox, Cycle, Dialog, List, ListItem, Pixels, Theme,
+    runtime::{DeclareCtx, MouseButton, MouseKind, ScrollDirection},
 };
 
 use crate::{
     app::{MenuItem, Msg, SlotMode, State, TURBO_SPEEDS, ids},
+    menu,
     palette::PALETTES,
-    store::{SLOTS, Scaling},
-    widgets::{
-        self, SlotPicker, badge, blit, draw_console, draw_logo, fit_screen, hints, paint_screen,
-        rgb,
-    },
+    store::{Detail, SLOTS, Scaling},
+    widgets::{self, SlotPicker, badge, blit, hints},
 };
 
 type Ctx<'a, 'b> = DeclareCtx<'a, State, Msg>;
@@ -33,96 +31,138 @@ pub fn view(ctx: &mut Ctx<'_, '_>, state: &State, area: Rect) {
             buf.set_style(area, Style::default().bg(background))
         });
     });
-    if state.play.is_some() {
-        play_screen(ctx, state, area, &theme);
-    } else {
-        library_screen(ctx, state, area, &theme);
+    let stage = state.stage();
+    if let Some(device) = stage.device {
+        ctx.paint(move |ctx| {
+            let (theme, state) = (*ctx.theme, ctx.state());
+            ctx.with_buffer(area, |_, buf| {
+                device.paint(buf, |button| state.lit(button), &theme);
+            });
+        });
+    }
+    footer(ctx, state, stage.footer, &theme);
+    let playing = state.play.is_some();
+    let mut canvas = stage.screen;
+    if !playing && stage.device.is_none() && canvas.width * state.settings.detail().cell().0 < 96 {
+        // The titles need the width more than the menu needs its shape.
+        canvas = stage.room;
+    }
+    screen(ctx, state, canvas);
+    let status = Line::from(status(state, &theme)).alignment(Alignment::Right);
+    ctx.paint_widget(Paragraph::new(status), Rect { height: 1, ..area });
+
+    if !playing && state.games.is_empty() && !state.menu.booting() {
+        empty_library(ctx, state, area, &theme);
+    }
+    if state.modals.is_open(ids::MENU) {
+        ctx.modal(ids::MENU, menu_dialog(state), area);
+    } else if state.modals.is_open(ids::SLOTS) {
+        ctx.modal(ids::SLOTS, slots_dialog(state, area), area);
+    } else if state.modals.is_open(ids::SETTINGS) {
+        ctx.modal(ids::SETTINGS, settings_dialog(state), area);
     }
 }
 
-// ─── Library ────────────────────────────────────────────────────────────────
-
-fn library_screen(ctx: &mut Ctx<'_, '_>, state: &State, area: Rect, theme: &Theme) {
-    let page = area.inner(Margin::new(3, 1));
-    let page = Rect {
-        width: page.width.min(112),
-        x: area.x + (area.width.saturating_sub(page.width.min(112))) / 2,
-        ..page
-    };
-    let [header, _, body, _, footer] = Layout::vertical([
-        Constraint::Length(6),
-        Constraint::Length(1),
-        Constraint::Fill(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-    ])
-    .areas(page);
-
-    header_bar(ctx, state, header, theme);
-
-    let footer_hints = hints(
-        &[
-            ("↑↓", "Browse"),
-            ("Enter", "Play"),
-            ("/", "Search"),
-            ("Ctrl+C", "Quit"),
-        ],
-        theme,
-    );
-    ctx.paint_widget(Paragraph::new(footer_hints), footer);
-
-    if state.games.is_empty() {
-        empty_library(ctx, state, body, theme);
+/// The console's screen: the games to choose from, then the one chosen, on
+/// the same canvas. It holds focus, so every key goes to the console unless
+/// a dialog is open.
+fn screen(ctx: &mut Ctx<'_, '_>, state: &State, area: Rect) {
+    let marker = state.settings.detail().marker();
+    let Some((width, height)) = marker.pixel_size(area) else {
         return;
-    }
-
-    let [list_column, _, preview_column] = Layout::horizontal([
-        Constraint::Percentage(45),
-        Constraint::Length(1),
-        Constraint::Fill(1),
-    ])
-    .areas(body);
-    game_list(ctx, state, list_column, theme);
-    preview(ctx, state, preview_column, theme);
+    };
+    let playing = state.play.is_some();
+    let layout = menu::Layout::new(width, height, state.selected(), state.games.len());
+    let canvas = Canvas::new(|s: &State, pixels: &mut Pixels| {
+        let Some(play) = &s.play else {
+            menu::draw(pixels, &s.menu, &s.games, s.selected());
+            return;
+        };
+        let (width, height) = (pixels.width(), pixels.height());
+        let sharp = s.settings.scaling == Scaling::Sharp;
+        let (w, h) = widgets::fit_pixels(width, height, sharp);
+        pixels.fill(Color::Rgb(0, 0, 0));
+        let (x, y) = (i32::from(width - w) / 2, i32::from(height - h) / 2);
+        blit(pixels, &play.frame, x, y, w, h);
+    })
+    .marker(marker)
+    .on_key(|key| Some(Msg::Key(key)))
+    .on_key_release(|key| Some(Msg::KeyReleased(key)))
+    .on_mouse(move |mouse| match mouse.kind {
+        MouseKind::Click(MouseButton::Right) => Some(Msg::OpenMenu),
+        _ if playing => None,
+        MouseKind::Click(MouseButton::Left) => layout.game_at(mouse.y).map(Msg::MenuPicked),
+        MouseKind::Scroll(ScrollDirection::Up) => Some(Msg::MenuScrolled(-1)),
+        MouseKind::Scroll(ScrollDirection::Down) => Some(Msg::MenuScrolled(1)),
+        _ => None,
+    });
+    ctx.component(ids::SCREEN, canvas, area);
 }
 
-fn header_bar(ctx: &mut Ctx<'_, '_>, state: &State, area: Rect, theme: &Theme) {
-    let [logo_area, _, text_area] = Layout::horizontal([
-        Constraint::Length(widgets::LOGO_WIDTH * 2),
-        Constraint::Length(3),
-        Constraint::Fill(1),
-    ])
-    .areas(area);
-    let (from, to) = (rgb(theme.primary), rgb(theme.accent));
-    ctx.component(
-        "logo",
-        Canvas::new(move |_: &State, pixels: &mut Pixels| draw_logo(pixels, from, to)),
-        Rect {
-            height: 6,
-            ..logo_area
+// ─── Around the console ─────────────────────────────────────────────────────
+
+/// What the keys do, centered: the app's own, and in a game the console's.
+/// The most needed come first, and the last give way in a narrow window.
+fn footer(ctx: &mut Ctx<'_, '_>, state: &State, area: Rect, theme: &Theme) {
+    let full_screen = state.console_fits().then_some((
+        "F",
+        if state.full_screen {
+            "Exit full screen"
+        } else {
+            "Full screen"
         },
+    ));
+    let mut keys = Vec::new();
+    if state.play.is_some() {
+        keys.push(("Esc", "Menu"));
+        keys.extend(full_screen);
+        keys.extend([
+            ("F5", "Save"),
+            ("F9", "Load"),
+            ("Tab", "Turbo"),
+            ("X", "A"),
+            ("Z", "B"),
+            ("Enter", "Start"),
+            ("⌫", "Select"),
+        ]);
+    } else {
+        keys.push(("Enter", "Play"));
+        keys.push(("Esc", "Menu"));
+        keys.extend(full_screen);
+        keys.extend([("↑↓", "Browse"), ("Ctrl+C", "Quit")]);
+    }
+    while keys.len() > 1 && hints(&keys, theme).width() > usize::from(area.width) {
+        keys.pop();
+    }
+    ctx.paint_widget(
+        Paragraph::new(hints(&keys, theme)).alignment(Alignment::Center),
+        area,
     );
-    let count = state.games.len();
-    let lines = Text::from(vec![
-        Line::from(""),
-        Line::from(""),
-        Line::styled(
-            "Game Boy, in your terminal",
+}
+
+/// Turbo and the frame rate, while there is something to say.
+fn status(state: &State, theme: &Theme) -> Vec<Span<'static>> {
+    let mut status = Vec::new();
+    let Some(play) = &state.play else {
+        return status;
+    };
+    if play.turbo {
+        status.push(badge(
+            &format!("▸▸ {}×", state.settings.turbo),
+            theme.background,
+            theme.warning,
+        ));
+        status.push(Span::raw(" "));
+    }
+    if state.settings.show_fps {
+        status.push(Span::styled(
+            format!(" {} fps ", play.fps),
             Style::default()
-                .fg(theme.foreground)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Line::styled(
-            format!(
-                "{} game{} in {}",
-                count,
-                if count == 1 { "" } else { "s" },
-                tilde(&state.roms_dir.display().to_string())
-            ),
-            Style::default().fg(theme.muted_foreground),
-        ),
-    ]);
-    ctx.paint_widget(Paragraph::new(lines), text_area);
+                .fg(theme.muted_foreground)
+                .bg(theme.background),
+        ));
+    }
+    status
 }
 
 fn tilde(path: &str) -> String {
@@ -134,220 +174,9 @@ fn tilde(path: &str) -> String {
     }
 }
 
-fn game_list(ctx: &mut Ctx<'_, '_>, state: &State, area: Rect, theme: &Theme) {
-    // The search's top border lines up with the preview card's.
-    let [search_area, _, list_area] = Layout::vertical([
-        Constraint::Length(3),
-        Constraint::Length(1),
-        Constraint::Fill(1),
-    ])
-    .areas(area);
-
-    // The same card as the preview beside it: a rounded border on the
-    // surface, lit while the search has focus.
-    let searching = state
-        .focus
-        .path()
-        .first()
-        .is_some_and(|id| id.as_str() == ids::SEARCH);
-    let card = card(theme, if searching { theme.ring } else { theme.border });
-    let field = card.inner(search_area);
-    ctx.paint_widget(card, search_area);
-    // Declared before the list, so Tab goes from the search into the list.
-    // The library still opens with the list focused: see `State::new`.
-    ctx.component(
-        ids::SEARCH,
-        Input::new()
-            .value(|s: &State| &s.search, Msg::Search)
-            .placeholder("Search games…")
-            .style(|theme: &Theme| {
-                let base = ratcn::InputStyle::from_theme(theme);
-                ratcn::InputStyle {
-                    background: theme.surface,
-                    focused_background: theme.surface,
-                    hovered_background: theme.surface,
-                    ..base
-                }
-            })
-            .on_submit(|| Msg::SearchDone),
-        field,
-    );
-    // A column of margin either side, so titles line up with the search text.
-    let list_area = list_area.inner(Margin::new(1, 0));
-
-    let games = state.visible_games();
-    if games.is_empty() {
-        ctx.paint_widget(
-            Paragraph::new(Line::styled(
-                "No games match.",
-                Style::default().fg(theme.muted_foreground),
-            )),
-            Rect {
-                height: 1,
-                ..list_area
-            },
-        );
-    } else {
-        games_list(ctx, &games, list_area, theme);
-    }
-}
-
-/// The games, two lines each: the title, then kind, size, and when last
-/// played.
-fn games_list(
-    ctx: &mut Ctx<'_, '_>,
-    games: &[&crate::library::Game],
-    list_area: Rect,
-    theme: &Theme,
-) {
-    let muted = theme.muted_foreground;
-    let foreground = theme.foreground;
-    let details: Vec<(String, String, bool)> = games
-        .iter()
-        .map(|game| {
-            let played = game.last_played.map_or_else(
-                || "Never played".to_owned(),
-                |t| format!("Played {}", widgets::ago(t)),
-            );
-            (
-                game.key(),
-                format!(
-                    "{} · {} KB · {played}",
-                    if game.color { "GBC" } else { "GB" },
-                    game.size / 1024
-                ),
-                game.color,
-            )
-        })
-        .collect();
-    let list = List::new(
-        games
-            .iter()
-            .map(|game| ListItem::new(game.key(), game.title.clone())),
-    )
-    .item_focus(
-        |s: &State| s.focused_game().map(|g| g.key()),
-        Msg::GameFocused,
-    )
-    .scroll(|s: &State| s.games_scroll, Msg::GamesScrolled)
-    .selection(|_: &State| None, Msg::Launch)
-    .row_height(2)
-    // Rows on the page itself, like a web list, rather than in a well.
-    .style(|theme: &Theme| {
-        let base = ratcn::ListStyle::from_theme(theme);
-        ratcn::ListStyle {
-            background: theme.background,
-            focused_background: theme.background,
-            hovered_background: theme.surface,
-            ..base
-        }
-    })
-    .paint_item(move |_: &State, row| {
-        let (_, detail, _) = details
-            .iter()
-            .find(|(key, ..)| key == row.value)
-            .cloned()
-            .unwrap_or_default();
-        // The title always in the foreground, the details always muted, so
-        // the two lines read apart whether or not the row is focused.
-        let title_style = if row.focused {
-            Style::default().fg(foreground).add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(foreground)
-        };
-        Text::from(vec![
-            Line::from(Span::styled(row.label.to_owned(), title_style)),
-            Line::from(Span::styled(detail, Style::default().fg(muted))),
-        ])
-    });
-    ctx.component(ids::GAMES, list, list_area);
-}
-
-/// A rounded card on the surface: the library's panels share it.
-fn card(theme: &Theme, border: ratatui::style::Color) -> Block<'static> {
-    Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(border))
-        .style(Style::default().bg(theme.surface))
-}
-
-fn preview(ctx: &mut Ctx<'_, '_>, state: &State, area: Rect, theme: &Theme) {
-    let Some(game) = state.focused_game() else {
-        return;
-    };
-    let card = card(theme, theme.border);
-    let inner = card.inner(area).inner(Margin::new(2, 1));
-    ctx.paint_widget(card, area);
-
-    let [screen_area, _, info_area] = Layout::vertical([
-        Constraint::Fill(1),
-        Constraint::Length(1),
-        Constraint::Length(6),
-    ])
-    .areas(inner);
-
-    // The last screen the game showed, or a little console until its title
-    // screen is ready.
-    let screen = fit_screen(screen_area, state.settings.detail(), false);
-    match state.previews.get(&game.key()).cloned().flatten() {
-        Some(frame) => ctx.paint(move |ctx| {
-            ctx.with_buffer(screen.area, |_, buf| paint_screen(buf, &screen, &frame));
-        }),
-        None => {
-            let palette = state.palette();
-            let console_theme = *theme;
-            ctx.component(
-                "preview",
-                Canvas::new(move |_: &State, pixels: &mut Pixels| {
-                    draw_console(pixels, &console_theme, palette);
-                }),
-                screen.area,
-            );
-        }
-    }
-
-    let kind = if game.color {
-        "Game Boy Color"
-    } else {
-        "Game Boy"
-    };
-    let played = game.last_played.map_or_else(
-        || "Never played".to_owned(),
-        |t| format!("Played {}", widgets::ago(t)),
-    );
-    let text = Text::from(vec![
-        Line::styled(
-            game.title.clone(),
-            Style::default()
-                .fg(theme.foreground)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Line::styled(
-            format!("{kind} · {} KB", game.size / 1024),
-            Style::default().fg(theme.muted_foreground),
-        ),
-        Line::styled(played, Style::default().fg(theme.muted_foreground)),
-    ]);
-    ctx.paint_widget(
-        Paragraph::new(text),
-        Rect {
-            height: 3,
-            ..info_area
-        },
-    );
-    let play = Button::new("Play").on_press(|| Msg::LaunchFocused);
-    let play_area = Rect {
-        y: info_area.y + 4,
-        width: play.width(),
-        height: 1,
-        ..info_area
-    };
-    ctx.component("play", play, play_area);
-}
-
 fn empty_library(ctx: &mut Ctx<'_, '_>, state: &State, area: Rect, theme: &Theme) {
     let card = area.centered(Constraint::Length(60), Constraint::Length(9));
+    ctx.paint_widget(Clear, card);
     ctx.paint_widget(
         Block::default()
             .borders(Borders::ALL)
@@ -385,144 +214,7 @@ fn empty_library(ctx: &mut Ctx<'_, '_>, state: &State, area: Rect, theme: &Theme
     );
 }
 
-// ─── Playing ────────────────────────────────────────────────────────────────
-
-fn play_screen(ctx: &mut Ctx<'_, '_>, state: &State, area: Rect, theme: &Theme) {
-    let Some(play) = &state.play else {
-        return;
-    };
-    let [top, stage, bottom] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Fill(1),
-        Constraint::Length(1),
-    ])
-    .areas(area.inner(Margin::new(2, 0)));
-    let top = Rect { y: top.y, ..top };
-
-    // The game, framed, as large as the stage allows. Declared first so it
-    // holds focus: every key goes to the console unless a dialog is open.
-    let room = stage.inner(Margin::new(2, 1));
-    let screen = fit_screen(
-        room,
-        state.settings.detail(),
-        state.settings.scaling == Scaling::Sharp,
-    );
-    let bezel = screen.area.outer(Margin::new(2, 1)).intersection(area);
-    ctx.paint_widget(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(theme.border))
-            .style(Style::default().bg(theme.surface)),
-        bezel,
-    );
-    // The game is a canvas: it draws the frame, in half blocks or octants,
-    // and hears the keys and the pointer.
-    let screen_canvas = Canvas::new(move |s: &State, pixels: &mut Pixels| {
-        if let Some(play) = &s.play {
-            blit(pixels, &play.frame, 0, 0, screen.width, screen.height);
-        }
-    })
-    .marker(screen.detail.marker())
-    .on_key(|key| Some(Msg::GameKey(key)))
-    .on_key_release(|key| Some(Msg::GameKeyReleased(key)))
-    .on_mouse(|mouse| {
-        (mouse.kind == MouseKind::Click(MouseButton::Right)).then_some(Msg::OpenMenu)
-    });
-    ctx.component(ids::SCREEN, screen_canvas, screen.area);
-
-    // Top bar: what's playing on the left, status and the menu on the right.
-    let mut left = vec![
-        Span::styled(
-            "ratboy",
-            Style::default()
-                .fg(theme.primary)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("  /  ", Style::default().fg(theme.border)),
-        Span::styled(
-            play.game.title.clone(),
-            Style::default()
-                .fg(theme.foreground)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::raw("  "),
-    ];
-    left.push(if play.emu.is_color() {
-        badge("GBC", theme.primary_foreground, theme.accent)
-    } else {
-        badge("GB", theme.foreground, theme.field)
-    });
-    ctx.paint_widget(Paragraph::new(Line::from(left)), top);
-
-    let menu = Button::new("Menu").ghost().on_press(|| Msg::OpenMenu);
-    let menu_area = Rect {
-        x: top.right().saturating_sub(menu.width()),
-        width: menu.width(),
-        ..top
-    };
-    let mut status = Vec::new();
-    if play.turbo {
-        status.push(badge(
-            &format!("▸▸ {}×", state.settings.turbo),
-            theme.background,
-            theme.warning,
-        ));
-        status.push(Span::raw("  "));
-    }
-    if state.settings.show_fps {
-        status.push(Span::styled(
-            format!("{} fps", play.fps),
-            Style::default().fg(theme.muted_foreground),
-        ));
-        status.push(Span::raw("  "));
-    }
-    let status = Line::from(status).alignment(Alignment::Right);
-    ctx.paint_widget(
-        Paragraph::new(status),
-        Rect {
-            width: menu_area.x.saturating_sub(top.x + 1),
-            ..top
-        },
-    );
-    ctx.component("menu-button", menu, menu_area);
-
-    let controls = hints(
-        &[
-            ("Esc", "Menu"),
-            ("F5", "Save"),
-            ("F9", "Load"),
-            ("Tab", "Turbo"),
-        ],
-        theme,
-    );
-    let controls_width = controls.width();
-    ctx.paint_widget(Paragraph::new(controls), bottom);
-    let pad = hints(
-        &[
-            ("←↑↓→", "D-pad"),
-            ("X", "A"),
-            ("Z", "B"),
-            ("Enter", "Start"),
-            ("⌫", "Select"),
-        ],
-        theme,
-    )
-    .alignment(Alignment::Right);
-    // The console's keys only where they fit beside the app's own, rather
-    // than running into them in a narrow window.
-    if controls_width + pad.width() + 3 <= usize::from(bottom.width) {
-        ctx.paint_widget(Paragraph::new(pad), bottom);
-    }
-
-    if state.modals.is_open(ids::MENU) {
-        ctx.modal(ids::MENU, menu_dialog(state), area);
-    } else if state.modals.is_open(ids::SLOTS) {
-        ctx.modal(ids::SLOTS, slots_dialog(state, area), area);
-    } else if state.modals.is_open(ids::SETTINGS) {
-        ctx.modal(ids::SETTINGS, settings_dialog(state), area);
-    }
-}
+// ─── Dialogs ────────────────────────────────────────────────────────────────
 
 const MENU_WIDTH: u16 = 44;
 
@@ -530,8 +222,11 @@ fn menu_dialog(state: &State) -> Dialog<State, Msg> {
     let title = state
         .play
         .as_ref()
-        .map_or_else(String::new, |play| play.game.title.clone());
-    let rows = MenuItem::ALL.len() as u16;
+        .map_or_else(|| "Ratboy".to_owned(), |play| play.game.title.clone());
+    let playing = state.play.is_some();
+    let full_screen = state.full_screen;
+    let choices = MenuItem::all(playing);
+    let rows = choices.len() as u16;
     Dialog::new()
         .title(title)
         .outer_width(MENU_WIDTH)
@@ -546,30 +241,41 @@ fn menu_dialog(state: &State) -> Dialog<State, Msg> {
             .areas(ctx.area());
             ctx.paint_widget(
                 Paragraph::new(Line::styled(
-                    "Paused. The game waits for you.",
+                    if playing {
+                        "Paused. The game waits for you."
+                    } else {
+                        "The games wait for you."
+                    },
                     Style::default().fg(theme.muted_foreground),
                 )),
                 note,
             );
             let width = usize::from(items.width);
-            let list = List::new(MenuItem::ALL.map(|item| ListItem::new(item, item.label())))
-                .item_focus(|s: &State| s.menu_focus, Msg::MenuFocused)
-                .selection(|_: &State| None, Msg::Menu)
-                .paint_item(move |_: &State, row| {
-                    // Flush to both edges: the label at the left, its key
-                    // at the right, no padding either side.
-                    let shortcut = row.value.shortcut();
-                    let gap =
-                        width.saturating_sub(row.label.chars().count() + shortcut.chars().count());
-                    Text::from(Line::from(vec![
-                        Span::raw(row.label.to_owned()),
-                        Span::raw(" ".repeat(gap)),
-                        Span::styled(
-                            shortcut.to_owned(),
-                            Style::default().fg(theme.muted_foreground),
-                        ),
-                    ]))
-                });
+            let list = List::new(choices.iter().map(|&item| {
+                let label = match item {
+                    MenuItem::FullScreen if full_screen => "Exit full screen",
+                    MenuItem::Resume if !playing => "Back to the games",
+                    _ => item.label(),
+                };
+                ListItem::new(item, label)
+            }))
+            .item_focus(|s: &State| s.menu_focus, Msg::MenuFocused)
+            .selection(|_: &State| None, Msg::Menu)
+            .paint_item(move |_: &State, row| {
+                // Flush to both edges: the label at the left, its key
+                // at the right, no padding either side.
+                let shortcut = row.value.shortcut();
+                let gap =
+                    width.saturating_sub(row.label.chars().count() + shortcut.chars().count());
+                Text::from(Line::from(vec![
+                    Span::raw(row.label.to_owned()),
+                    Span::raw(" ".repeat(gap)),
+                    Span::styled(
+                        shortcut.to_owned(),
+                        Style::default().fg(theme.muted_foreground),
+                    ),
+                ]))
+            });
             ctx.component("items", list, items);
         })
 }
@@ -712,8 +418,12 @@ fn settings_dialog(state: &State) -> Dialog<State, Msg> {
                 );
             }
 
-            let detail = Cycle::new(["Standard", "High (octants)"]).selection(
-                |s: &State| usize::from(s.settings.detail() == crate::store::Detail::High),
+            let detail = Cycle::new(["Automatic", "Standard", "High (octants)"]).selection(
+                |s: &State| match s.settings.detail {
+                    None => 0,
+                    Some(Detail::Standard) => 1,
+                    Some(Detail::High) => 2,
+                },
                 Msg::Detail,
             );
             ctx.component(
@@ -759,7 +469,7 @@ fn settings_dialog(state: &State) -> Dialog<State, Msg> {
                 },
             );
 
-            let fps = Checkbox::new("Show in the top bar")
+            let fps = Checkbox::new("Show while playing")
                 .checked(|s: &State| s.settings.show_fps, Msg::ShowFps);
             ctx.component(
                 "fps",

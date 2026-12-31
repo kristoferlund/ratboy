@@ -30,18 +30,25 @@ pub struct Screen {
     pub detail: Detail,
 }
 
+/// The largest game picture in `width` × `height` pixels. Fit keeps the
+/// aspect at any size; sharp keeps whole multiples when there is room for
+/// even one.
+pub fn fit_pixels(width: u16, height: u16, sharp: bool) -> (u16, u16) {
+    let mut scale =
+        (u32::from(width) * 1000 / WIDTH as u32).min(u32::from(height) * 1000 / HEIGHT as u32);
+    if sharp && scale >= 1000 {
+        scale = scale / 1000 * 1000;
+    }
+    let side = |length: usize| ((length as u32 * scale / 1000) as u16).max(1);
+    (side(WIDTH), side(HEIGHT))
+}
+
 /// The largest game picture that fits `room`, centered in it. Fit keeps the
 /// aspect at any size; sharp keeps whole multiples when the room allows even
 /// one.
 pub fn fit_screen(room: Rect, detail: Detail, sharp: bool) -> Screen {
     let (cw, ch) = detail.cell();
-    let (max_w, max_h) = (u32::from(room.width * cw), u32::from(room.height * ch));
-    let mut scale = (max_w * 1000 / WIDTH as u32).min(max_h * 1000 / HEIGHT as u32);
-    if sharp && scale >= 1000 {
-        scale = scale / 1000 * 1000;
-    }
-    let width = ((WIDTH as u32 * scale / 1000) as u16).max(1);
-    let height = ((HEIGHT as u32 * scale / 1000) as u16).max(1);
+    let (width, height) = fit_pixels(room.width * cw, room.height * ch, sharp);
     let cells = (
         width.div_ceil(cw).min(room.width),
         height.div_ceil(ch).min(room.height),
@@ -103,7 +110,7 @@ fn span(d: usize, dst: usize, src: usize) -> (usize, usize) {
 }
 
 /// 3 × 5 pixel glyphs for the wordmark, row by row, `#` lit.
-const GLYPHS: [(char, [&str; 5]); 6] = [
+pub const GLYPHS: [(char, [&str; 5]); 6] = [
     ('R', ["##.", "#.#", "##.", "#.#", "#.#"]),
     ('A', [".#.", "#.#", "###", "#.#", "#.#"]),
     ('T', ["###", ".#.", ".#.", ".#.", ".#."]),
@@ -112,26 +119,8 @@ const GLYPHS: [(char, [&str; 5]); 6] = [
     ('Y', ["#.#", "#.#", ".#.", ".#.", ".#."]),
 ];
 
-/// Width in pixels (= cells) of the wordmark.
+/// Width in pixels of the wordmark, drawn at its smallest.
 pub const LOGO_WIDTH: u16 = 6 * 4 - 1;
-
-/// "ratboy" in a pixel font at twice its size, shaded from `from` to `to`
-/// left to right. Fits 46 × 12 pixels: 46 cells by 6 rows.
-pub fn draw_logo(pixels: &mut Pixels, from: [u8; 3], to: [u8; 3]) {
-    let span = f32::from(LOGO_WIDTH * 2 - 1);
-    for (index, (_, rows)) in GLYPHS.iter().enumerate() {
-        let left = index as i32 * 8;
-        for (y, row) in rows.iter().enumerate() {
-            for (x, lit) in row.chars().enumerate() {
-                if lit == '#' {
-                    let px = left + x as i32 * 2;
-                    let color = lerp(from, to, px as f32 / span);
-                    pixels.fill_rect(px, y as i32 * 2 + 1, 2, 2, color);
-                }
-            }
-        }
-    }
-}
 
 pub fn lerp(from: [u8; 3], to: [u8; 3], t: f32) -> Color {
     let channel = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
@@ -147,43 +136,6 @@ pub fn rgb(color: Color) -> [u8; 3] {
         Color::Rgb(r, g, b) => [r, g, b],
         _ => [128, 128, 128],
     }
-}
-
-/// A little console, for games that have never been played and so have no
-/// screenshot: body, screen, d-pad, buttons.
-pub fn draw_console(pixels: &mut Pixels, theme: &Theme, palette: [[u8; 3]; 4]) {
-    let (w, h) = (i32::from(pixels.width()), i32::from(pixels.height()));
-    let body_h = (h - 2).min(w * 3 / 2);
-    let body_w = body_h * 2 / 3;
-    let (x, y) = ((w - body_w) / 2, (h - body_h) / 2);
-    let body = theme.field;
-    let edge = theme.border;
-    pixels.fill_rect(x, y, body_w, body_h, body);
-    pixels.rect(x, y, body_w, body_h, edge);
-    // Screen bezel and screen.
-    let (sx, sy, sw) = (x + body_w / 8, y + body_h / 10, body_w - body_w / 4);
-    let sh = sw * 9 / 10;
-    pixels.fill_rect(sx, sy, sw, sh, theme.background);
-    let [light, ..] = palette;
-    let inset = (sw / 10).max(1);
-    let screen = Color::Rgb(light[0], light[1], light[2]);
-    pixels.fill_rect(
-        sx + inset,
-        sy + inset,
-        sw - 2 * inset,
-        sh - 2 * inset,
-        screen,
-    );
-    // D-pad.
-    let pad_y = sy + sh + body_h / 8;
-    let arm = (body_w / 14).max(1);
-    let (cx, cy) = (x + body_w / 4, pad_y + arm * 2);
-    pixels.fill_rect(cx - arm * 3 / 2, cy - arm / 2, arm * 3, arm.max(1), edge);
-    pixels.fill_rect(cx - arm / 2, cy - arm * 3 / 2, arm.max(1), arm * 3, edge);
-    // A and B.
-    let radius = (arm * 2 / 3).max(1);
-    pixels.fill_circle(x + body_w * 3 / 4 + arm, cy - arm, radius, theme.primary);
-    pixels.fill_circle(x + body_w * 3 / 4 - arm, cy + arm / 2, radius, theme.accent);
 }
 
 /// One key hint: the key in a raised chip, then what it does, muted.

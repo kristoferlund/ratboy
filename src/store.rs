@@ -70,6 +70,11 @@ pub enum Detail {
 impl Detail {
     /// High where the terminal is known to draw octants itself.
     fn for_terminal() -> Self {
+        // Herdr says it is Ghostty, but what shows its terminals need not be,
+        // and may have no glyphs for octants.
+        if env::var_os("HC_TERMINAL_ID").is_some() || env::var_os("HERDR_ENV").is_some() {
+            return Self::Standard;
+        }
         let program = env::var("TERM_PROGRAM").unwrap_or_default().to_lowercase();
         if program == "ghostty" {
             Self::High

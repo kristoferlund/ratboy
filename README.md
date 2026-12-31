@@ -5,10 +5,12 @@ ratboy is a Game Boy and Game Boy Color emulator for the terminal, built with
 [Boytacean](https://github.com/joamag/boytacean) emulates the Game Boy hardware,
 from the CPU to the graphics and sound.
 
-![The ratboy library with µCity selected and its title screen on the right](docs/library.png)
+![A Game Boy drawn in ASCII, with a list of games on its screen and a rat chasing cheese through a city below them](docs/library.png)
 
-ratcn’s [Canvas](https://ratcn.com/docs/components/canvas) draws the game,
-the title screens in the library, and the previews in each save slot. In high
+The console around the screen is ASCII; everything on the screen is drawn
+pixel by pixel on ratcn’s [Canvas](https://ratcn.com/docs/components/canvas):
+the start-up logo, the list of games, and then the game itself, along with the
+previews in each save slot. In high
 detail mode, octants fit a 2 × 4 grid of pixels into each terminal cell,
 four times as many as half blocks.
 
@@ -22,10 +24,12 @@ cargo run --release -- path/to/roms        # browse a folder of games
 cargo run --release                        # browse ~/.local/share/ratboy/roms
 ```
 
-Ghostty defaults to **High (octants)**, which fits the full 160 × 144 Game Boy
-screen in an 88 × 40 terminal. Other terminals default to **Standard** (half
-blocks), which needs 168 × 76 cells for full size. In smaller windows, ratboy
-scales the picture down to fit. If your terminal supports Unicode 16 octants,
+Detail is automatic: Ghostty gets **High (octants)**, which fits the full 160 × 144 Game Boy
+screen in an 80 × 37 terminal. Other terminals, and Herdr, get **Standard** (half
+blocks), which needs 160 × 73 cells for full size. In smaller windows, ratboy
+scales the picture down to fit. Those are full-screen sizes (F); with the
+console around it the picture is smaller, and where the console does not fit,
+ratboy shows the screen alone. If your terminal supports Unicode 16 octants,
 you can switch to High under **Settings (F2) → Detail**.
 
 Use a terminal with true color. Holding buttons works best in one that supports
@@ -43,14 +47,16 @@ go. Elsewhere, ratboy guesses how long a key is held from key repeat.
 | Enter | Start |
 | Backspace | Select |
 | Tab | Turbo on or off (muted while on) |
-| Esc | Pause menu |
+| Esc | Menu |
+| F | Full screen: the picture without the console |
 | F5 / F9 | Save state / Load state |
 | F2 | Settings |
 | Ctrl+C | Quit |
 
-In the library, arrows choose a game and Enter or a click plays it. Up from
-the first game, or `/`, goes to the search; Down, Enter, or Tab goes back to
-the results, and Esc clears the search.
+In the list of games, up and down choose a game, left and right skip five, and
+Enter, A, or a click plays it. The buttons on the console light up as you
+press them. In Settings, up and down move between the settings, and left and
+right change them.
 
 ## Sound
 

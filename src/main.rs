@@ -141,6 +141,7 @@ fn drive(state: &mut State, session: &mut Session) -> io::Result<()> {
     let theme = Theme::default_dark();
 
     let mut next_frame = Instant::now();
+    let (mut last_menu_frame, mut next_menu_frame) = (next_frame, next_frame);
     let mut stale = true;
     let mut title = String::new();
     loop {
@@ -150,9 +151,6 @@ fn drive(state: &mut State, session: &mut Session) -> io::Result<()> {
         let now = Instant::now();
         state.expire_holds(now);
         state.autosave();
-        if state.poll_previews() {
-            stale = true;
-        }
         if state.running() {
             // Catch up on missed frames, but never by more than a few: after a
             // stall the game resumes instead of racing.
@@ -169,12 +167,19 @@ fn drive(state: &mut State, session: &mut Session) -> io::Result<()> {
         } else {
             next_frame = now;
         }
+        if state.play.is_none() && now >= next_menu_frame {
+            // Never by more than a few frames, so a stall does not skip the
+            // logo.
+            state.menu.clock += (now - last_menu_frame).min(Duration::from_millis(100));
+            last_menu_frame = now;
+            next_menu_frame = now + state.menu.frame();
+            stale = true;
+        }
         if state.toasts.prune_expired(state.clock()) {
             stale = true;
         }
 
         if stale {
-            state.ensure_preview();
             session.terminal_mut().draw(|frame| {
                 let area = frame.area();
                 ratboy::draw(&mut ratcn, state, &theme, frame.buffer_mut(), area);
@@ -203,8 +208,8 @@ fn drive(state: &mut State, session: &mut Session) -> io::Result<()> {
         if let Some(expiry) = state.toasts.time_until_next_expiry(state.clock()) {
             sooner(expiry);
         }
-        if state.previews_pending() {
-            sooner(Duration::from_millis(30));
+        if state.play.is_none() {
+            sooner(next_menu_frame.saturating_duration_since(Instant::now()));
         }
         // Wake now and then regardless, to notice a shutdown signal.
         sooner(Duration::from_millis(500));

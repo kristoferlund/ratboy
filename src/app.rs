@@ -1,22 +1,23 @@
 //! App state and the one function that changes it.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, Sender},
-    thread,
     time::{Duration, Instant},
 };
 
+use ratatui::layout::Rect;
 use ratcn::{
-    InputState, Toast, ToasterState,
+    Toast, ToasterState,
     runtime::{FocusState, KeyCode, KeyEvent, ModalState},
 };
 
 use crate::{
+    device::{Device, Stage},
     emu::{Button, Emulator},
     library::{self, Game},
+    menu::Menu,
     palette::PALETTES,
     store::{SLOTS, Settings, SlotInfo, now},
 };
@@ -25,8 +26,6 @@ pub mod ids {
     pub const MENU: &str = "menu";
     pub const SLOTS: &str = "slots";
     pub const SETTINGS: &str = "settings";
-    pub const GAMES: &str = "games";
-    pub const SEARCH: &str = "search";
     pub const SCREEN: &str = "screen";
 }
 
@@ -42,6 +41,7 @@ pub enum MenuItem {
     Resume,
     SaveState,
     LoadState,
+    FullScreen,
     Settings,
     Reset,
     Library,
@@ -49,21 +49,30 @@ pub enum MenuItem {
 }
 
 impl MenuItem {
-    pub const ALL: [Self; 7] = [
-        Self::Resume,
-        Self::SaveState,
-        Self::LoadState,
-        Self::Settings,
-        Self::Reset,
-        Self::Library,
-        Self::Quit,
-    ];
+    /// What the menu offers over a game, and over the list of games.
+    pub const fn all(playing: bool) -> &'static [Self] {
+        if playing {
+            &[
+                Self::Resume,
+                Self::SaveState,
+                Self::LoadState,
+                Self::FullScreen,
+                Self::Settings,
+                Self::Reset,
+                Self::Library,
+                Self::Quit,
+            ]
+        } else {
+            &[Self::Resume, Self::FullScreen, Self::Settings, Self::Quit]
+        }
+    }
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Resume => "Resume",
             Self::SaveState => "Save state",
             Self::LoadState => "Load state",
+            Self::FullScreen => "Full screen",
             Self::Settings => "Settings",
             Self::Reset => "Reset",
             Self::Library => "Back to library",
@@ -77,6 +86,7 @@ impl MenuItem {
             Self::SaveState => "F5",
             Self::LoadState => "F9",
             Self::Settings => "F2",
+            Self::FullScreen => "F",
             Self::Reset | Self::Library => "",
             Self::Quit => "Ctrl+C",
         }
@@ -111,57 +121,22 @@ pub struct Play {
 /// window or a crash loses at most this much.
 const AUTOSAVE: Duration = Duration::from_secs(5);
 
-/// A title screen to render in the background, and what came of it.
-struct PreviewJob {
-    key: String,
-    path: PathBuf,
-    palette: [[u8; 3]; 4],
-}
-
-enum PreviewResult {
-    Done(String, Option<Vec<u8>>),
-    /// Passed over for a newer request; asked again if focused again.
-    Skipped(String),
-}
-
-/// Renders title screens off the UI thread, always the most recent request
-/// first, so sweeping through a list of new games never stalls the screen.
-fn preview_worker() -> (Sender<PreviewJob>, Receiver<PreviewResult>) {
-    let (job_tx, job_rx) = mpsc::channel::<PreviewJob>();
-    let (result_tx, result_rx) = mpsc::channel();
-    thread::spawn(move || {
-        while let Ok(mut job) = job_rx.recv() {
-            while let Ok(newer) = job_rx.try_recv() {
-                if result_tx.send(PreviewResult::Skipped(job.key)).is_err() {
-                    return;
-                }
-                job = newer;
-            }
-            let shot = title_screen(&job.path, job.palette);
-            if result_tx.send(PreviewResult::Done(job.key, shot)).is_err() {
-                return;
-            }
-        }
-    });
-    (job_tx, result_rx)
-}
-
 pub struct State {
     pub focus: FocusState,
     pub modals: ModalState,
+    /// The window, as last drawn.
+    pub window: Rect,
+    /// The screen alone, without the console around it. Not kept: ratboy
+    /// always opens on the console.
+    pub full_screen: bool,
     pub settings: Settings,
     pub toasts: ToasterState<'static>,
 
     pub roms_dir: PathBuf,
     pub games: Vec<Game>,
-    pub search: InputState,
-    pub focused_game: Option<String>,
-    pub games_scroll: usize,
-    /// Screenshots the library has read, by game key.
-    pub previews: HashMap<String, Option<Vec<u8>>>,
-    previews_pending: HashSet<String>,
-    preview_jobs: Sender<PreviewJob>,
-    preview_results: Receiver<PreviewResult>,
+    /// The game under the cursor, by key, so it survives a rescan.
+    focused_game: Option<String>,
+    pub menu: Menu,
 
     pub play: Option<Play>,
     pub menu_focus: Option<MenuItem>,
@@ -180,15 +155,17 @@ pub struct State {
 #[derive(Clone)]
 pub enum Msg {
     Focus(FocusState),
-    Search(InputState),
-    GameFocused(String, usize),
-    GamesScrolled(usize),
+    /// The wheel on the home screen, in rows.
+    MenuScrolled(isize),
+    /// A game picked with the pointer.
+    MenuPicked(usize),
     Launch(String),
     LaunchFocused,
-    /// Enter in the search: on to the first match.
-    SearchDone,
-    GameKey(KeyEvent),
-    GameKeyReleased(KeyEvent),
+    /// Between the console and the screen alone.
+    FullScreen,
+    /// A key for the console, whatever is on its screen.
+    Key(KeyEvent),
+    KeyReleased(KeyEvent),
     OpenMenu,
     /// The focused menu item, and the list's scroll offset, which a menu
     /// this short never needs.
@@ -214,21 +191,17 @@ impl State {
     pub fn new(roms_dir: PathBuf) -> Self {
         let games = library::scan(&roms_dir);
         let focused_game = games.first().map(Game::key);
-        let (preview_jobs, preview_results) = preview_worker();
         Self {
-            focus: FocusState::intent([ids::GAMES]),
-            previews_pending: HashSet::new(),
-            preview_jobs,
-            preview_results,
+            focus: FocusState::intent([ids::SCREEN]),
             modals: ModalState::default(),
+            window: Rect::default(),
+            full_screen: false,
             settings: Settings::load(),
             toasts: ToasterState::new(),
             roms_dir,
             games,
-            search: InputState::default(),
             focused_game,
-            games_scroll: 0,
-            previews: HashMap::new(),
+            menu: Menu::default(),
             play: None,
             menu_focus: Some(MenuItem::Resume),
             slot_mode: SlotMode::Save,
@@ -251,79 +224,25 @@ impl State {
         self.toasts.push(toast, now);
     }
 
-    /// The games the search leaves visible.
-    pub fn visible_games(&self) -> Vec<&Game> {
-        let needle = self.search.value().trim().to_lowercase();
-        self.games
-            .iter()
-            .filter(|game| needle.is_empty() || game.title.to_lowercase().contains(&needle))
-            .collect()
-    }
-
-    pub fn focused_game(&self) -> Option<&Game> {
-        let visible = self.visible_games();
+    /// Where the cursor is in the list of games.
+    pub fn selected(&self) -> usize {
         self.focused_game
             .as_ref()
-            .and_then(|key| visible.iter().find(|game| &game.key() == key).copied())
-            .or_else(|| visible.first().copied())
+            .and_then(|key| self.games.iter().position(|game| &game.key() == key))
+            .unwrap_or(0)
     }
 
-    /// Move focus to the game list, onto the first match when `first`.
-    fn focus_list(&mut self, first: bool) {
-        if first {
-            self.focused_game = self.visible_games().first().map(|game| game.key());
-            self.games_scroll = 0;
+    fn select(&mut self, index: usize) {
+        if index != self.selected() {
+            self.menu.moved();
         }
-        self.focus = FocusState::intent([ids::GAMES]);
+        self.focused_game = self.games.get(index).map(Game::key);
     }
 
-    fn in_search(&self) -> bool {
-        self.focus
-            .path()
-            .first()
-            .is_some_and(|id| id.as_str() == ids::SEARCH)
-    }
-
-    /// A key the app takes before the components see it: Up on the first
-    /// game, which the list would answer by staying put, moves up into the
-    /// search. Returns whether it took the key.
-    pub fn intercept_key(&mut self, key: KeyEvent) -> bool {
-        if self.play.is_some()
-            || self.modals.top().is_some()
-            || key.modifiers.any()
-            || key.code != KeyCode::Up
-            || self.in_search()
-        {
-            return false;
-        }
-        let first = self.visible_games().first().map(|game| game.key());
-        let on_first = first.is_none() || self.focused_game().map(Game::key) == first;
-        if on_first {
-            self.focus = FocusState::intent([ids::SEARCH]);
-        }
-        on_first
-    }
-
-    /// A key nothing on screen answered: the library's moves between the
-    /// search and the list. Returns whether it did anything.
-    pub fn unhandled_key(&mut self, key: KeyEvent) -> bool {
-        if self.play.is_some() || self.modals.top().is_some() || key.modifiers.any() {
-            return false;
-        }
-        let in_search = self.in_search();
-        match key.code {
-            KeyCode::Down if in_search => {
-                self.focus_list(true);
-                true
-            }
-            // Esc gives up the search and returns to the whole list.
-            KeyCode::Esc if in_search => {
-                self.search = InputState::default();
-                self.focus_list(false);
-                true
-            }
-            _ => false,
-        }
+    /// Move the cursor by `rows`, stopping at either end.
+    fn move_by(&mut self, rows: isize) {
+        let last = self.games.len().saturating_sub(1);
+        self.select(self.selected().saturating_add_signed(rows).min(last));
     }
 
     /// The emulator is stopped while anything sits over it.
@@ -333,50 +252,6 @@ impl State {
 
     pub fn palette(&self) -> [[u8; 3]; 4] {
         PALETTES[self.settings.palette % PALETTES.len()].shades
-    }
-
-    /// Load the screenshot for the focused game, once.
-    /// Ask for the focused game's title screen, once: the cover art the
-    /// library shows, the same whatever was last played.
-    pub fn ensure_preview(&mut self) {
-        let Some(game) = self.focused_game() else {
-            return;
-        };
-        let key = game.key();
-        if self.previews.contains_key(&key) || self.previews_pending.contains(&key) {
-            return;
-        }
-        let job = PreviewJob {
-            key: key.clone(),
-            path: game.path.clone(),
-            palette: self.palette(),
-        };
-        if self.preview_jobs.send(job).is_ok() {
-            self.previews_pending.insert(key);
-        }
-    }
-
-    /// Take in finished title screens. Returns whether any arrived.
-    pub fn poll_previews(&mut self) -> bool {
-        let mut arrived = false;
-        while let Ok(result) = self.preview_results.try_recv() {
-            match result {
-                PreviewResult::Done(key, shot) => {
-                    self.previews_pending.remove(&key);
-                    self.previews.insert(key, shot);
-                    arrived = true;
-                }
-                PreviewResult::Skipped(key) => {
-                    self.previews_pending.remove(&key);
-                }
-            }
-        }
-        arrived
-    }
-
-    /// Whether title screens are still being rendered.
-    pub fn previews_pending(&self) -> bool {
-        !self.previews_pending.is_empty()
     }
 
     /// Write the battery save if it changed and a while has passed.
@@ -416,25 +291,30 @@ impl State {
             // menu closes.
             Msg::Focus(_) if self.running() => {}
             Msg::Focus(focus) => self.focus = focus,
-            Msg::Search(search) => {
-                self.search = search;
-                self.games_scroll = 0;
+            // Which it is goes by what is on now, not by what was drawn last: a
+            // key pressed as a game starts must not start it again.
+            Msg::Key(key) if self.play.is_some() => self.game_key(key),
+            Msg::MenuPicked(_) | Msg::MenuScrolled(_) if self.play.is_some() => {}
+            // Anything done while the logo shows only hurries it along.
+            Msg::Key(_) | Msg::MenuPicked(_) | Msg::MenuScrolled(_) if self.menu.booting() => {
+                self.menu.skip_boot();
             }
-            Msg::GameFocused(key, scroll) => {
-                self.focused_game = Some(key);
-                self.games_scroll = scroll;
+            Msg::Key(key) if key.modifiers.any() => {}
+            Msg::Key(key) => self.menu_key(key),
+            Msg::MenuScrolled(rows) => self.move_by(rows),
+            Msg::MenuPicked(index) => {
+                self.select(index);
+                self.update(Msg::LaunchFocused);
             }
-            Msg::GamesScrolled(scroll) => self.games_scroll = scroll,
             Msg::Launch(key) => self.launch(Path::new(&key)),
-            Msg::SearchDone => self.focus_list(true),
             Msg::LaunchFocused => {
-                if let Some(game) = self.focused_game() {
+                if let Some(game) = self.games.get(self.selected()) {
                     let path = game.path.clone();
                     self.launch(&path);
                 }
             }
-            Msg::GameKey(key) => self.game_key(key),
-            Msg::GameKeyReleased(key) => {
+            Msg::FullScreen => self.toggle_full_screen(),
+            Msg::KeyReleased(key) => {
                 self.releases = true;
                 if let (Some(button), Some(play)) = (button_for(key.code), self.play.as_mut()) {
                     play.held.remove(&button);
@@ -480,11 +360,11 @@ impl State {
                 self.persist_settings();
             }
             Msg::Detail(index) => {
-                self.settings.detail = Some(if index == 0 {
-                    crate::store::Detail::Standard
-                } else {
-                    crate::store::Detail::High
-                });
+                self.settings.detail = match index {
+                    0 => None,
+                    1 => Some(crate::store::Detail::Standard),
+                    _ => Some(crate::store::Detail::High),
+                };
                 self.persist_settings();
             }
             Msg::Sound(on) => {
@@ -511,9 +391,37 @@ impl State {
         while self.modals.top().is_some() {
             self.modals.close(&mut self.focus);
         }
-        if self.play.is_some() {
-            self.focus = FocusState::intent([ids::SCREEN]);
+        self.focus = FocusState::intent([ids::SCREEN]);
+    }
+
+    /// How the window is laid out now.
+    pub fn stage(&self) -> Stage {
+        let sharp = self.settings.scaling == crate::store::Scaling::Sharp;
+        Stage::new(self.window, self.settings.detail(), self.full_screen, sharp)
+    }
+
+    /// Whether the window has room for the console. Without it the screen is
+    /// alone either way.
+    pub fn console_fits(&self) -> bool {
+        Device::in_window(self.window, self.settings.detail()).is_some()
+    }
+
+    fn toggle_full_screen(&mut self) {
+        if self.console_fits() {
+            self.full_screen = !self.full_screen;
+        } else {
+            self.toast(
+                Toast::info("No room for the console").with_description("Make the window bigger."),
+            );
         }
+    }
+
+    /// Whether `button` is pressed, to light it on the console.
+    pub fn lit(&self, button: Button) -> bool {
+        self.play.as_ref().map_or_else(
+            || self.menu.lit(button),
+            |play| play.held.contains_key(&button),
+        )
     }
 
     fn persist_settings(&mut self) {
@@ -524,6 +432,8 @@ impl State {
 
     fn launch(&mut self, path: &Path) {
         let _ = self.leave_game();
+        // Leaving a game goes back to the list, not through the logo again.
+        self.menu.skip_boot();
         let Some(game) = Game::read(path) else {
             self.toast(
                 Toast::error("Not a Game Boy ROM").with_description(path.display().to_string()),
@@ -551,6 +461,12 @@ impl State {
         let mut meta = store.meta();
         meta.last_played = Some(now());
         let _ = store.save_meta(&meta);
+        let saved_ram = store.battery();
+        self.start(game, emu, saved_ram);
+    }
+
+    /// Put a loaded game on the screen.
+    pub(crate) fn start(&mut self, game: Game, mut emu: Emulator, saved_ram: Option<Vec<u8>>) {
         self.play = Some(Play {
             game,
             frame: emu.frame().to_vec(),
@@ -560,12 +476,11 @@ impl State {
             frames_this_second: 0,
             second_started: Instant::now(),
             held: HashMap::new(),
-            saved_ram: store.battery(),
+            saved_ram,
             last_autosave: Instant::now(),
             save_failing: false,
         });
         self.close_dialogs();
-        self.focus = FocusState::default();
     }
 
     /// Write the battery save and a screenshot, and drop the running game.
@@ -589,8 +504,7 @@ impl State {
         // Rescan so the library shows the game as just played, at the top.
         self.games = library::scan(&self.roms_dir);
         self.focused_game = Some(key);
-        self.games_scroll = 0;
-        self.focus = FocusState::intent([ids::GAMES]);
+        self.focus = FocusState::intent([ids::SCREEN]);
         failed
     }
 
@@ -599,6 +513,10 @@ impl State {
             MenuItem::Resume => self.close_dialogs(),
             MenuItem::SaveState => self.open_slots(SlotMode::Save),
             MenuItem::LoadState => self.open_slots(SlotMode::Load),
+            MenuItem::FullScreen => {
+                self.close_dialogs();
+                self.toggle_full_screen();
+            }
             MenuItem::Settings => self.open(ids::SETTINGS),
             MenuItem::Reset => {
                 self.close_dialogs();
@@ -674,6 +592,37 @@ impl State {
         self.silence();
         self.close_dialogs();
         self.toast(toast);
+    }
+
+    /// The console's buttons on the home screen: up and down a game at a
+    /// time and around the ends, left and right several, A or Start to play.
+    fn menu_key(&mut self, key: KeyEvent) {
+        const PAGE: isize = 5;
+        let last = self.games.len().saturating_sub(1);
+        let button = match key.code {
+            KeyCode::Home => return self.select(0),
+            KeyCode::End => return self.select(last),
+            KeyCode::Esc => return self.update(Msg::OpenMenu),
+            KeyCode::F(2) => return self.update(Msg::OpenSettings),
+            KeyCode::PageUp => Some(Button::Left),
+            KeyCode::PageDown => Some(Button::Right),
+            KeyCode::Char(' ') => Some(Button::A),
+            code => button_for(code),
+        };
+        let Some(button) = button else {
+            return;
+        };
+        self.menu.press(button);
+        match button {
+            Button::Up if self.selected() == 0 => self.select(last),
+            Button::Up => self.move_by(-1),
+            Button::Down if self.selected() == last => self.select(0),
+            Button::Down => self.move_by(1),
+            Button::Left => self.move_by(-PAGE),
+            Button::Right => self.move_by(PAGE),
+            Button::A | Button::Start => self.update(Msg::LaunchFocused),
+            Button::B | Button::Select => {}
+        }
     }
 
     fn game_key(&mut self, key: KeyEvent) {
@@ -776,22 +725,6 @@ impl State {
             play.second_started = Instant::now();
         }
     }
-}
-
-/// What a game shows a few seconds after power-on, for a library preview of
-/// a game that has never been played. Emulation runs far faster than real
-/// time, so this costs a blink.
-fn title_screen(path: &Path, palette: [[u8; 3]; 4]) -> Option<Vec<u8>> {
-    // Past the boot animation, and long enough for most games to reach
-    // their title.
-    const SECONDS: usize = 7;
-    let rom = fs::read(path).ok()?;
-    let mut emu = Emulator::new(&rom, None).ok()?;
-    emu.set_palette(palette);
-    for _ in 0..SECONDS * 60 {
-        emu.run_frame();
-    }
-    Some(emu.frame().to_vec())
 }
 
 /// The console button a key plays.
