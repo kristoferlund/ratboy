@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kristoferlund/ratboy/releases"><img src="https://img.shields.io/github/v/release/kristoferlund/ratboy?style=flat" alt="Latest release"></a>
+  <a href="https://crates.io/crates/ratboy"><img src="https://img.shields.io/crates/v/ratboy?style=flat" alt="crates.io version"></a>
   <a href="https://crates.io/crates/ratcn"><img src="https://img.shields.io/badge/built%20with-ratcn-7040e0?style=flat" alt="Built with ratcn"></a>
   <a href="https://ratatui.rs"><img src="https://img.shields.io/badge/powered%20by-Ratatui-0f172a?style=flat" alt="Powered by Ratatui"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/kristoferlund/ratboy?style=flat" alt="MIT license"></a>
@@ -35,7 +35,7 @@ It is also a demo of what a terminal app can be, built with two Rust libraries:
 You need [Rust](https://rustup.rs) 1.88 or later, on Linux or macOS.
 
 ```sh
-cargo install --locked --git https://github.com/kristoferlund/ratboy
+cargo install --locked ratboy
 ```
 
 On Linux, sound also needs the ALSA development files: `libasound2-dev` on
