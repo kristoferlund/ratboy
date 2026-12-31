@@ -2,14 +2,9 @@
 //! of those who made it: Ratboy, then ratcn, then Ratatui, whose rat runs off
 //! with the last one and leaves the games behind it.
 
-use std::{sync::OnceLock, time::Duration};
+use std::time::Duration;
 
-use ratatui::{
-    buffer::Buffer,
-    layout::Rect,
-    style::Color,
-    widgets::{RatatuiMascot, Widget},
-};
+use ratatui::style::Color;
 use ratcn::Pixels;
 
 use crate::{
@@ -43,7 +38,6 @@ pub const LENGTH: Duration = Duration::from_millis(END as u64);
 const PAPER: Color = Color::Rgb(0xf8, 0xf8, 0xf0);
 const INK: Color = Color::Rgb(0x18, 0x10, 0x38);
 const GOLD: Color = Color::Rgb(0xf8, 0xd0, 0x30);
-const VIOLET: Color = Color::Rgb(0x70, 0x40, 0xe0);
 const BLACK: Color = Color::Rgb(0, 0, 0);
 const WHITE: Color = Color::Rgb(0xff, 0xff, 0xff);
 const GREY: Color = Color::Rgb(0x90, 0x90, 0x98);
@@ -114,7 +108,12 @@ pub fn draw(pixels: &mut Pixels, clock: Duration, home: impl Fn(&mut Pixels)) {
     } else if now < DASH_AT + LEAN {
         draw_ratatui(&mut Lcd::new(pixels), now);
         // The rat's screen comes in just ahead of it.
+        let nose = {
+            let lcd = Lcd::new(pixels);
+            (rat_x(&lcd, now) + Billing::new(&lcd).side + 2) * lcd.scale()
+        };
         let edge = f32::from(pixels.width()) * progress(now, RATATUI_AT, DASH_IN * 0.6);
+        let edge = edge.max(nose as f32);
         if edge < f32::from(pixels.width()) {
             over(
                 pixels,
@@ -130,7 +129,7 @@ pub fn draw(pixels: &mut Pixels, clock: Duration, home: impl Fn(&mut Pixels)) {
         home(pixels);
         let edge = {
             let lcd = Lcd::new(pixels);
-            (rat_x(&lcd, now) + Billing::new(&lcd).size * 12) * lcd.scale()
+            rat_x(&lcd, now) * lcd.scale()
         };
         over(
             pixels,
@@ -170,7 +169,7 @@ fn draw_ratboy(lcd: &mut Lcd, now: f32) {
     let unit = ((w - 8) / i32::from(LOGO_WIDTH)).clamp(1, 6);
     let (logo_w, logo_h) = (i32::from(LOGO_WIDTH) * unit, 5 * unit);
     let left = (w - logo_w) / 2;
-    let rest = (h - logo_h) / 2 - 4;
+    let rest = (h - logo_h) / 2;
     let fallen = bounce(progress(now, 0.0, FALL));
     let top = -logo_h + ((rest + logo_h) as f32 * fallen) as i32;
 
@@ -201,11 +200,6 @@ fn draw_ratboy(lcd: &mut Lcd, now: f32) {
             }
         }
     }
-
-    let below = rest + logo_h + 8;
-    if now > SHINE_AT + SHINE && below + GLYPH_HEIGHT <= h {
-        centered(lcd, below, "IN YOUR TERMINAL", VIOLET);
-    }
 }
 
 /// 0 to 1 and there with three small bounces, touching down at 1, 2, and 2.5
@@ -226,7 +220,7 @@ fn bounce(t: f32) -> f32 {
 /// A line of text across the middle, if it fits.
 fn centered(lcd: &mut Lcd, y: i32, text: &str, color: Color) {
     let left = (lcd.width() - lcd::text_width(text)) / 2;
-    if left >= 1 {
+    if left >= 0 {
         lcd.text(left, y, text, color);
     }
 }
@@ -301,49 +295,31 @@ fn draw_ratcn(lcd: &mut Lcd, now: f32) {
 
 // ─── Ratatui ────────────────────────────────────────────────────────────────
 
-const RAT_WIDTH: u16 = 34;
-const RAT_HEIGHT: u16 = 32;
+/// Ratatui's own logo, pixel for pixel: a rat in a chef's hat, holding a
+/// terminal.
+const LOGO: &str = include_str!("../assets/ratatui-logo.txt");
+/// Its width, and its height.
+const LOGO_SIDE: i32 = 50;
 
-/// Ratatui's own mascot, from its widget, as pixels: `None` where the
-/// background shows.
-fn mascot() -> &'static [Option<Color>] {
-    static MASCOT: OnceLock<Vec<Option<Color>>> = OnceLock::new();
-    MASCOT.get_or_init(|| {
-        let area = Rect::new(0, 0, RAT_WIDTH, RAT_HEIGHT / 2);
-        let mut buf = Buffer::empty(area);
-        RatatuiMascot::new().render(area, &mut buf);
-        (0..RAT_HEIGHT)
-            .flat_map(|y| (0..RAT_WIDTH).map(move |x| (x, y)))
-            .map(|(x, y)| {
-                let cell = &buf[(x, y / 2)];
-                let upper = y % 2 == 0;
-                let filled = match cell.symbol() {
-                    "█" => true,
-                    "▀" => upper,
-                    "▄" => !upper,
-                    _ => false,
-                };
-                rat_color(if filled { cell.fg } else { cell.bg })
-            })
-            .collect()
-    })
+/// Whether the logo, drawn `side` pixels wide and high, is lit at a pixel.
+fn logo_lit(x: i32, y: i32, side: i32) -> bool {
+    // The part of the logo that lands on the pixel: one of its own pixels, or
+    // a few of them when it is drawn smaller than it is.
+    let part = |at: i32| {
+        let start = at * LOGO_SIDE / side;
+        start..((at + 1) * LOGO_SIDE / side).max(start + 1)
+    };
+    let (mut lit, mut all) = (0, 0);
+    for y in part(y) {
+        for x in part(x) {
+            // Every line ends in a newline.
+            let index = y * (LOGO_SIDE + 1) + x;
+            lit += i32::from(LOGO.as_bytes()[index as usize] == b'#');
+            all += 1;
+        }
+    }
+    lit * 2 >= all
 }
-
-/// The mascot's colors are indexed ones; these are they. Its terminal's frame
-/// is lighter here, as on ratatui.rs, to show against the navy.
-const fn rat_color(color: Color) -> Option<Color> {
-    Some(match color {
-        Color::Indexed(231) => WHITE,
-        Color::Indexed(252) => Color::Rgb(0xd0, 0xd0, 0xd0),
-        Color::Indexed(236) => Color::Rgb(0x30, 0x30, 0x30),
-        Color::Indexed(232) => Color::Rgb(0x18, 0x18, 0x18),
-        Color::Indexed(237) => Color::Rgb(0xa0, 0xa8, 0xb8),
-        Color::Indexed(248) => CURSOR,
-        _ => return None,
-    })
-}
-
-const CURSOR: Color = Color::Rgb(0xa8, 0xa8, 0xa8);
 
 /// Where things are on the Ratatui screen.
 struct Billing {
@@ -351,37 +327,34 @@ struct Billing {
     text: i32,
     rat: i32,
     name: i32,
-    /// Screen pixels to each of the rat's.
-    size: i32,
-    /// And to each of the name's.
+    /// How wide and high the rat is.
+    side: i32,
+    /// Screen pixels to each of the name's.
     letters: i32,
 }
 
 impl Billing {
     fn new(lcd: &Lcd) -> Self {
         let (w, h) = (lcd.width(), lcd.height());
-        let content = |(size, letters): (i32, i32)| {
-            GLYPH_HEIGHT + i32::from(RAT_HEIGHT) * size + GLYPH_HEIGHT * letters
-        };
-        // The rat first: doubled, each of its pixels fills half an octant
-        // cell, and every one of its colors shows true.
-        let (size, letters) = [(2, 2), (2, 1), (1, 2)]
+        let content = |side: i32, letters: i32| GLYPH_HEIGHT * (1 + letters) + side;
+        let (side, letters) = [(LOGO_SIDE * 2, 2), (LOGO_SIDE, 2), (LOGO_SIDE, 1)]
             .into_iter()
-            .find(|&(size, letters)| {
-                content((size, letters)) + 8 <= h
-                    && i32::from(RAT_WIDTH) * size + 8 <= w
+            .find(|&(side, letters)| {
+                content(side, letters) + 8 <= h
+                    && side + 8 <= w
                     && lcd::text_width("RATATUI") * letters + 4 <= w
             })
-            .unwrap_or((1, 1));
-        let spare = h - content((size, letters));
+            .unwrap_or((LOGO_SIDE / 2, 1));
+        let spare = h - content(side, letters);
         let gap = (spare / 4).clamp(2, 8);
-        // On a cell's edge, for the same reason.
+        // On a cell's edge, so the line above never shares a cell with it: an
+        // octant cell has only two colors.
         let rat = (spare / 2 + GLYPH_HEIGHT + 3) / 4 * 4;
         Self {
             text: rat - gap - GLYPH_HEIGHT,
             rat,
-            name: rat + i32::from(RAT_HEIGHT) * size + gap,
-            size,
+            name: rat + side + gap,
+            side,
             letters,
         }
     }
@@ -406,49 +379,43 @@ fn draw_ratatui(lcd: &mut Lcd, now: f32) {
 /// The rat's left edge: skids in to the middle, waits, leans back, and is
 /// gone.
 fn rat_x(lcd: &Lcd, now: f32) -> i32 {
-    let size = Billing::new(lcd).size;
-    let wide = i32::from(RAT_WIDTH) * size;
-    let middle = ((lcd.width() - wide) / 2) as f32;
-    let start = -(wide as f32);
+    let side = Billing::new(lcd).side;
+    let middle = ((lcd.width() - side) / 2) as f32;
+    let start = -side as f32;
     let x = if now < DASH_AT {
         // Past the middle a little, and back.
         let t = progress(now, RATATUI_AT, DASH_IN) - 1.0;
         let eased = 1.0 + 2.2 * t * t * t + 1.2 * t * t;
         start + (middle - start) * eased
     } else {
-        let lean = (4 * size) as f32;
+        let lean = (side / 8) as f32;
         let back = lean * progress(now, DASH_AT, LEAN);
         let gone = progress(now, DASH_AT + LEAN, DASH_OUT).powi(2);
         // Far enough that the edge of the screen it drags is out too.
-        middle - back + (lcd.width() as f32 - middle + lean) * gone
+        middle - back + ((lcd.width() + 2) as f32 - middle + lean) * gone
     };
-    // On a cell's edge: see `Billing::new`.
-    (x / 2.0).floor() as i32 * 2
+    x as i32
 }
 
 fn draw_rat(lcd: &mut Lcd, now: f32) {
-    let Billing { rat: top, size, .. } = Billing::new(lcd);
+    let Billing { rat: top, side, .. } = Billing::new(lcd);
     let x = rat_x(lcd, now);
 
     // Streaks behind it, longer the faster it goes.
     let speed = x - rat_x(lcd, now - 16.0);
     if speed > 0 {
-        for (row, length) in [(5, 3), (11, 5), (17, 4), (24, 6), (29, 3)] {
+        for (part, length) in [(5, 3), (11, 5), (17, 4), (24, 6), (29, 3)] {
             let long = speed * length / 2;
-            lcd.rect(x - long, top + row * size, long, size, STREAK);
+            let thick = (side / LOGO_SIDE).max(1);
+            lcd.rect(x - long, top + side * part / 32, long, thick, STREAK);
         }
     }
 
-    let blink = now as i32 / 250 % 2 == 0;
-    let wide = i32::from(RAT_WIDTH);
-    for (index, color) in (0..).zip(mascot()) {
-        let color = match *color {
-            Some(CURSOR) if blink => rat_color(Color::Indexed(232)),
-            color => color,
-        };
-        if let Some(color) = color {
-            let (px, py) = (index % wide, index / wide);
-            lcd.rect(x + px * size, top + py * size, size, size, color);
+    for dy in 0..side {
+        for dx in 0..side {
+            if logo_lit(dx, dy, side) {
+                lcd.set(x + dx, top + dy, WHITE);
+            }
         }
     }
 }
@@ -481,14 +448,20 @@ mod tests {
             // By the last frame the rat has taken its screen off with it.
             let mut pixels = Pixels::new(w, h);
             draw(&mut pixels, LENGTH, home);
-            assert!((0..i32::from(w)).all(|x| pixels.get(x, 0) == Some(GOLD)));
+            // Only its speed may still show.
+            for y in 0..i32::from(h) {
+                for x in 0..i32::from(w) {
+                    let left = pixels.get(x, y);
+                    assert!(left == Some(GOLD) || left == Some(STREAK), "{w} × {h}");
+                }
+            }
         }
     }
 
     #[test]
     fn the_whole_ratatui_screen_fits() {
         for w in (50..180).step_by(10) {
-            for h in 54..180 {
+            for h in 46..180 {
                 let mut pixels = Pixels::new(w, h);
                 let lcd = Lcd::new(&mut pixels);
                 let at = Billing::new(&lcd);
@@ -497,12 +470,15 @@ mod tests {
             }
         }
     }
-
     #[test]
-    fn the_mascot_is_ratatuis_own() {
-        // Hat, fur, eye, and terminal all made it through from the widget.
-        for index in [231, 252, 236, 232, 237, 248] {
-            assert!(mascot().contains(&rat_color(Color::Indexed(index))));
+    fn the_rat_is_drawn_from_the_logo_at_every_size() {
+        assert_eq!(LOGO.lines().count(), 50);
+        assert!(LOGO.lines().all(|line| line.len() == 50));
+        for side in [25, 50, 100] {
+            let lit = |x: i32, y: i32| logo_lit(x * side / 50, y * side / 50, side);
+            // Hat and head, but not the eye or the inside of the terminal.
+            assert!(lit(22, 8) && lit(40, 18));
+            assert!(!lit(34, 18) && !lit(20, 46));
         }
     }
 }
