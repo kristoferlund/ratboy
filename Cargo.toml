@@ -3,8 +3,12 @@ name = "ratboy"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-description = "A Game Boy emulator for the terminal, built with ratcn"
+description = "A Game Boy in your terminal, built with ratcn and Ratatui"
 license = "MIT"
+repository = "https://github.com/kristoferlund/ratboy"
+keywords = ["gameboy", "emulator", "tui", "ratatui", "terminal"]
+categories = ["emulators", "games", "command-line-utilities"]
+exclude = ["docs/"]
 publish = false
 
 [dependencies]

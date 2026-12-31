@@ -33,6 +33,13 @@ fn main() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
+    if arg
+        .as_ref()
+        .is_some_and(|arg| arg == "-V" || arg == "--version")
+    {
+        println!("ratboy {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     let (dir, launch) = match arg {
         Some(path) if path.is_file() => {
             // A bare file name has an empty parent: that means here.
