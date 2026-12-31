@@ -170,7 +170,7 @@ fn drive(state: &mut State, session: &mut Session) -> io::Result<()> {
         if state.play.is_none() && now >= next_menu_frame {
             // Never by more than a few frames, so a stall does not skip the
             // logo.
-            state.menu.clock += (now - last_menu_frame).min(Duration::from_millis(100));
+            state.animate((now - last_menu_frame).min(Duration::from_millis(100)));
             last_menu_frame = now;
             next_menu_frame = now + state.menu.frame();
             stale = true;

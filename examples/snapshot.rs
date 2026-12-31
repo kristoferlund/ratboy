@@ -105,7 +105,7 @@ fn main() {
             modifiers: Modifiers::default(),
         })
     };
-    for ms in [300, 1000, 1250, 1900, 2300] {
+    for ms in [200, 1050, 1920, 2300, 3000, 3720, 4500, 5480, 5580] {
         state.menu.clock = Duration::from_millis(ms);
         shot(&format!("boot-{ms}"), &mut ratcn, &mut state);
     }

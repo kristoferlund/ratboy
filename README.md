@@ -9,7 +9,7 @@ from the CPU to the graphics and sound.
 
 The console around the screen is ASCII; everything on the screen is drawn
 pixel by pixel on ratcn’s [Canvas](https://ratcn.com/docs/components/canvas):
-the start-up logo, the list of games, and then the game itself, along with the
+the intro, the list of games, and then the game itself, along with the
 previews in each save slot. In high
 detail mode, octants fit a 2 × 4 grid of pixels into each terminal cell,
 four times as many as half blocks.
@@ -63,6 +63,9 @@ right change them.
 
 Game audio plays through your default output device, and is muted while the
 game is paused or in turbo. Turn it off in Settings (F2).
+
+The intro’s booms and swooshes are not recordings: Ratboy works them out from
+sines, squares, and noise as it starts. Any key skips the intro.
 
 ## Saves
 

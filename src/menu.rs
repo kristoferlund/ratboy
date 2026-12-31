@@ -1,6 +1,5 @@
-//! What the console shows before a game is in: the logo falling into place,
-//! then the games to choose from, drawn pixel by pixel the way an old game
-//! would have.
+//! What the console shows before a game is in: the intro, then the games to
+//! choose from, drawn pixel by pixel the way an old game would have.
 //!
 //! In octants a cell holds 2 × 4 pixels but only two colors, so rows, bars,
 //! and the scene sit on multiples of four and text is one color on another.
@@ -12,15 +11,13 @@ use ratcn::Pixels;
 
 use crate::{
     emu::Button,
-    lcd::{self, ADVANCE, GLYPH_HEIGHT, Lcd},
+    intro,
+    lcd::{self, ADVANCE, Lcd},
     library::Game,
-    widgets::{GLYPHS, LOGO_WIDTH, ago, lerp},
+    sfx::Sound,
+    widgets::ago,
 };
 
-const FALL: Duration = Duration::from_millis(1000);
-const BOOT: Duration = Duration::from_millis(2100);
-/// Tiles sweeping the logo away and the games in.
-const WIPE: Duration = Duration::from_millis(400);
 /// How long a pressed button stays lit on the console.
 const PRESS: Duration = Duration::from_millis(160);
 
@@ -57,18 +54,25 @@ pub struct Menu {
 
 impl Menu {
     pub fn booting(&self) -> bool {
-        self.clock < BOOT
+        self.clock < intro::LENGTH
+    }
+
+    /// Let `time` pass. Returns the sounds that start meanwhile.
+    pub fn advance(&mut self, time: Duration) -> impl Iterator<Item = Sound> + use<> {
+        let before = self.clock;
+        self.clock += time;
+        intro::sounds(before, self.clock)
     }
 
     /// Straight to the games.
     pub fn skip_boot(&mut self) {
-        self.clock = self.clock.max(BOOT + WIPE);
+        self.clock = self.clock.max(intro::LENGTH);
     }
 
     /// Until the picture next changes: quick while things sweep by, slower
     /// once only the scene moves.
     pub fn frame(&self) -> Duration {
-        Duration::from_millis(if self.clock < BOOT + WIPE { 16 } else { 50 })
+        Duration::from_millis(if self.booting() { 16 } else { 50 })
     }
 
     pub fn press(&mut self, button: Button) {
@@ -135,92 +139,20 @@ impl Layout {
 
 /// Draw the home screen as it is at `menu.clock`.
 pub fn draw(pixels: &mut Pixels, menu: &Menu, games: &[Game], selected: usize) {
-    let layout = Layout::new(pixels.width(), pixels.height(), selected, games.len());
-    let mut lcd = Lcd::new(pixels);
-    // With nothing to choose from, the logo stays up, as it does on a console
-    // with no cartridge in.
-    if menu.booting() || games.is_empty() {
-        draw_boot(&mut lcd, menu.clock);
-        return;
-    }
-    draw_games(&mut lcd, &layout, menu, games, selected);
-    let wiped = menu.clock - BOOT;
-    if wiped < WIPE {
-        draw_wipe(&mut lcd, wiped.as_secs_f32() / WIPE.as_secs_f32());
-    }
-}
-
-/// The logo drops in from above, bounces, and a glint runs across it.
-fn draw_boot(lcd: &mut Lcd, clock: Duration) {
-    lcd.fill(PAPER);
-    let (w, h) = (lcd.width(), lcd.height());
-    let unit = ((w - 8) / i32::from(LOGO_WIDTH)).clamp(1, 6);
-    let (logo_w, logo_h) = (i32::from(LOGO_WIDTH) * unit, 5 * unit);
-    let left = (w - logo_w) / 2;
-    let rest = (h - logo_h) / 2 - 4;
-    let t = (clock.as_secs_f32() / FALL.as_secs_f32()).min(1.0);
-    let top = -logo_h + ((rest + logo_h) as f32 * bounce(t)) as i32;
-
-    // Unlit until the glint has passed, then in the logo's own colors.
-    let since = clock.saturating_sub(FALL).as_secs_f32();
-    let glint = since / 0.45 * (logo_w + 24) as f32 - 12.0;
-    for (index, (_, rows)) in (0..).zip(&GLYPHS) {
-        for (gy, row) in (0..).zip(rows) {
-            for (gx, lit) in (0..).zip(row.chars()) {
-                if lit != '#' {
-                    continue;
-                }
-                for sub in 0..unit {
-                    let x = (index * 4 + gx) * unit + sub;
-                    let from_glint = glint - (x + gy * unit) as f32;
-                    let color = if from_glint.abs() < 6.0 {
-                        GOLD
-                    } else if from_glint > 0.0 {
-                        lerp(
-                            [0xe0, 0x38, 0x80],
-                            [0x50, 0x30, 0xe0],
-                            x as f32 / logo_w as f32,
-                        )
-                    } else {
-                        INK
-                    };
-                    lcd.rect(left + x, top + gy * unit, 1, unit, color);
-                }
-            }
+    let home = |pixels: &mut Pixels| {
+        // With nothing to choose from, the logo stays up, as it does on a
+        // console with no cartridge in.
+        if games.is_empty() {
+            intro::draw_title(pixels);
+            return;
         }
-    }
-
-    let line = "IN YOUR TERMINAL";
-    let width = lcd::text_width(line);
-    if since > 0.5 && width + 8 <= w && rest + logo_h + 8 + GLYPH_HEIGHT <= h {
-        lcd.text((w - width) / 2, rest + logo_h + 8, line, TITLE);
-    }
-}
-
-/// 0 to 1 and there with two small bounces.
-fn bounce(t: f32) -> f32 {
-    let hop = |t: f32, floor: f32| 7.5625 * t * t + floor;
-    if t < 1.0 / 2.75 {
-        hop(t, 0.0)
-    } else if t < 2.0 / 2.75 {
-        hop(t - 1.5 / 2.75, 0.75)
-    } else if t < 2.5 / 2.75 {
-        hop(t - 2.25 / 2.75, 0.9375)
+        let layout = Layout::new(pixels.width(), pixels.height(), selected, games.len());
+        draw_games(&mut Lcd::new(pixels), &layout, menu, games, selected);
+    };
+    if menu.booting() {
+        intro::draw(pixels, menu.clock, home);
     } else {
-        hop(t - 2.625 / 2.75, 0.984_375)
-    }
-}
-
-/// What is left of the logo's screen: its tiles go corner to corner.
-fn draw_wipe(lcd: &mut Lcd, progress: f32) {
-    let (across, down) = (lcd.width() / 8 + 1, lcd.height() / 8 + 1);
-    let gone = (progress * (across + down) as f32) as i32;
-    for ty in 0..down {
-        for tx in 0..across {
-            if tx + ty >= gone {
-                lcd.rect(tx * 8, ty * 8, 8, 8, PAPER);
-            }
-        }
+        home(pixels);
     }
 }
 
@@ -279,7 +211,7 @@ fn draw_games(lcd: &mut Lcd, layout: &Layout, menu: &Menu, games: &[Game], selec
         let slide = if current && over > 0 {
             marquee(
                 menu.clock
-                    .saturating_sub(menu.moved.max(BOOT + WIPE))
+                    .saturating_sub(menu.moved.max(intro::LENGTH))
                     .as_millis() as i64,
                 over,
             )

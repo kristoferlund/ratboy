@@ -22,6 +22,11 @@ impl<'a> Lcd<'a> {
         Self { pixels, scale }
     }
 
+    /// Canvas pixels to each of the screen's.
+    pub const fn scale(&self) -> i32 {
+        self.scale
+    }
+
     pub fn width(&self) -> i32 {
         i32::from(self.pixels.width()) / self.scale
     }
@@ -59,6 +64,43 @@ impl<'a> Lcd<'a> {
     /// `text` with its top left at `(x, y)`.
     pub fn text(&mut self, x: i32, y: i32, text: &str, color: Color) {
         self.text_within(x, y, text, color, i32::MIN..i32::MAX);
+    }
+
+    /// `text` with each of its pixels `size` × `size` big.
+    pub fn text_scaled(&mut self, x: i32, y: i32, text: &str, color: Color, size: i32) {
+        for (index, c) in (0..).zip(text.chars()) {
+            for (dy, row) in (0..).zip(glyph(c)) {
+                for dx in (0..5).filter(|dx| row & (0b10000 >> dx) != 0) {
+                    let x = x + (index * ADVANCE + dx) * size;
+                    self.rect(x, y + dy * size, size, size, color);
+                }
+            }
+        }
+    }
+
+    /// A line with round ends, `radius` to either side.
+    pub fn stroke(&mut self, from: [f32; 2], to: [f32; 2], radius: f32, color: Color) {
+        let along = [to[0] - from[0], to[1] - from[1]];
+        let length = along[0] * along[0] + along[1] * along[1];
+        let span = |axis: usize| {
+            let (low, high) = (from[axis].min(to[axis]), from[axis].max(to[axis]));
+            (low - radius) as i32..=(high + radius) as i32
+        };
+        for y in span(1) {
+            for x in span(0) {
+                // From the pixel's middle to the nearest point on the line.
+                let at = [x as f32 + 0.5 - from[0], y as f32 + 0.5 - from[1]];
+                let t = if length > 0.0 {
+                    ((at[0] * along[0] + at[1] * along[1]) / length).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let (dx, dy) = (at[0] - along[0] * t, at[1] - along[1] * t);
+                if dx * dx + dy * dy <= radius * radius {
+                    self.set(x, y, color);
+                }
+            }
+        }
     }
 
     /// `text`, showing only the pixel columns inside `clip`.

@@ -298,6 +298,7 @@ impl State {
             // Anything done while the logo shows only hurries it along.
             Msg::Key(_) | Msg::MenuPicked(_) | Msg::MenuScrolled(_) if self.menu.booting() => {
                 self.menu.skip_boot();
+                self.silence();
             }
             Msg::Key(key) if key.modifiers.any() => {}
             Msg::Key(key) => self.menu_key(key),
@@ -413,6 +414,17 @@ impl State {
             self.toast(
                 Toast::info("No room for the console").with_description("Make the window bigger."),
             );
+        }
+    }
+
+    /// Let `time` pass on the home screen, and play what is heard meanwhile.
+    pub fn animate(&mut self, time: Duration) {
+        for sound in self.menu.advance(time) {
+            if let Some(audio) = &self.audio
+                && self.settings.sound
+            {
+                audio.play(sound.samples());
+            }
         }
     }
 
