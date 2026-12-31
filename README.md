@@ -54,7 +54,8 @@ go. Elsewhere, ratboy guesses how long a key is held from key repeat.
 | Ctrl+C | Quit |
 
 In the list of games, up and down choose a game, left and right skip five, and
-Enter, A, or a click plays it. The buttons on the console light up as you
+Enter, A, or a click plays it. A game goes by its file’s name, without tags such
+as `(USA)`, or by the title in the ROM if the file’s name is just a code. The buttons on the console light up as you
 press them. In Settings, up and down move between the settings, and left and
 right change them.
 

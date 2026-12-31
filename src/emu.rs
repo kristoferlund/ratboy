@@ -151,6 +151,20 @@ pub fn is_color(rom: &[u8]) -> bool {
     rom.get(0x143).is_some_and(|flag| flag & 0x80 != 0)
 }
 
+/// Whether the last four letters of a color game's title are Nintendo's code
+/// for it, as `AAUE` in `POKEMON_GLDAAUE`: a kind, two letters for the game,
+/// and a region.
+fn is_product_code(code: &[u8]) -> bool {
+    let [kind, a, b, region] = code else {
+        return false;
+    };
+    b"ABHKV".contains(kind)
+        && [a, b]
+            .iter()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        && b"DEFIJKPSUXY".contains(region)
+}
+
 /// A stable fingerprint of a ROM's contents (64-bit FNV-1a), so saves follow
 /// the game rather than its file name.
 pub fn fingerprint(rom: &[u8]) -> u64 {
@@ -161,7 +175,11 @@ pub fn fingerprint(rom: &[u8]) -> u64 {
 
 /// The title in the cartridge header, trimmed of padding.
 pub fn header_title(rom: &[u8]) -> String {
-    let end = if is_color(rom) { 0x143 } else { 0x144 };
+    let end = match rom.get(0x13f..0x143) {
+        _ if !is_color(rom) => 0x144,
+        Some(code) if is_product_code(code) && rom.get(0x14b) == Some(&0x33) => 0x13f,
+        _ => 0x143,
+    };
     rom.get(0x134..end)
         .unwrap_or_default()
         .iter()
